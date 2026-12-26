@@ -1,0 +1,5 @@
+build/
+EVLedger.xcodeproj/
+.DS_Store
+*.xcuserdatad
+*.xcworkspace/xcuserdata
