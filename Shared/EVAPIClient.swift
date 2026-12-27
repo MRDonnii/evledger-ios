@@ -270,6 +270,11 @@ final class EVAPIClient: Sendable {
         _ = try await execute(req)
     }
 
+    func updateClimatePlan(_ vehicleID: String, fields: [String: Any]) async throws {
+        let req = try makeRequest("/api/vehicles/\(vehicleID)/climate-plan", method: "POST", body: fields, timeout: 16)
+        _ = try await execute(req)
+    }
+
     func sendVehicleCommand(_ vehicleID: String, command: String, params: [String: Any] = [:]) async throws {
         var payload: [String: Any] = ["command": command]
         if !params.isEmpty { payload["params"] = params }

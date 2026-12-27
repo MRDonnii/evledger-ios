@@ -425,6 +425,19 @@ final class EVStore {
         }
     }
 
+    func updateClimatePlan(for vehicle: EVVehicle, fields: [String: Any], successLabel: String) async {
+        guard let client = activeClient else { return }
+        isBusyCommand = true
+        defer { isBusyCommand = false }
+        do {
+            try await client.updateClimatePlan(vehicle.id, fields: fields)
+            await refreshData(full: false)
+            showToast(successLabel)
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
     func answerCheapFill(for vehicle: EVVehicle, night: String, yes: Bool) async {
         guard let client = activeClient else { return }
         isBusyCommand = true

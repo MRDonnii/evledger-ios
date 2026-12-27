@@ -1018,9 +1018,22 @@ struct OverviewScreen: View {
         let sentry = vehicle.telemetry?.sentryMode == true
         let climateActive = optClimateOn ?? (vehicle.telemetry?.climateOn == true)
         let insideTxt = vehicle.telemetry?.insideTempC.map { "Interiør \(Int($0.rounded()))°C" }
+        let planGoalTxt: String? = {
+            if let onceD = vehicle.climatePlan?.onceDate {
+                let isTomorrow = Calendar.current.isDateInTomorrow(onceD)
+                let isToday = Calendar.current.isDateInToday(onceD)
+                let prefix = isToday ? "Klar kl." : (isTomorrow ? "Klar i morgen" : "Klar")
+                return "\(prefix) \(EVFormat.time(onceD))"
+            }
+            if vehicle.climatePlan?.weeklyEnabled == true, let goalD = vehicle.climatePlan?.nextGoalDate {
+                return "Ugeplan kl. \(EVFormat.time(goalD))"
+            }
+            return nil
+        }()
         let climateSub = [
             climateActive ? "Tændt" : nil,
             insideTxt,
+            planGoalTxt,
         ].compactMap { $0 }.joined(separator: " · ")
 
         let locParts: [String] = [
@@ -2144,92 +2157,410 @@ struct ClimateTempSheet: View {
     let store: EVStore
     let vehicle: EVVehicle
     @Environment(\.dismiss) private var dismiss
+
     @State private var tempC: Double
+    @State private var onceDeparture: Date
+    @State private var planTempC: Double
+    @State private var leadMinutes: Int
+    @State private var stopAfterMin: Int
+    @State private var useDefrost: Bool
+    @State private var allowAway: Bool
+    @State private var holdBattery: Bool
+    @State private var weeklyEnabled: Bool
+    @State private var weeklyTimeDate: Date
+    @State private var weeklyDays: Set<Int>
+
+    @State private var armedKey: String?
+    @State private var armedSeconds: Int = 0
+    @State private var armedTask: Task<Void, Never>?
 
     init(store: EVStore, vehicle: EVVehicle) {
         self.store = store
         self.vehicle = vehicle
-        _tempC = State(initialValue: vehicle.telemetry?.driverTempC ?? 21.0)
+        let cp = vehicle.climatePlan
+        _tempC = State(initialValue: vehicle.telemetry?.driverTempC ?? cp?.tempC ?? 21.0)
+        _planTempC = State(initialValue: cp?.tempC ?? vehicle.telemetry?.driverTempC ?? 21.0)
+        _leadMinutes = State(initialValue: cp?.leadMinutes ?? 20)
+        _stopAfterMin = State(initialValue: cp?.stopAfterMin ?? 15)
+        _useDefrost = State(initialValue: cp?.defrost ?? false)
+        _allowAway = State(initialValue: cp?.allowAway ?? false)
+        _holdBattery = State(initialValue: cp?.holdBattery ?? false)
+        _weeklyEnabled = State(initialValue: cp?.weeklyEnabled ?? false)
+        _weeklyDays = State(initialValue: Set(cp?.weeklyDays ?? [1, 2, 3, 4, 5]))
+
+        // Standard for engangs-klimaplan: eksisterende engangstid, ellers i morgen tidlig kl. 07:00
+        let defaultTomorrow: Date = {
+            let cal = Calendar.current
+            let base = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+            var comps = cal.dateComponents([.year, .month, .day], from: base)
+            let parts = (cp?.weeklyTime ?? vehicle.readyBy).split(separator: ":").compactMap { Int($0) }
+            comps.hour = parts.first ?? 7
+            comps.minute = parts.count > 1 ? parts[1] : 0
+            return cal.date(from: comps) ?? Date().addingTimeInterval(10 * 3600)
+        }()
+        _onceDeparture = State(initialValue: cp?.onceDate ?? defaultTomorrow)
+
+        let wParts = (cp?.weeklyTime ?? "07:00").split(separator: ":").compactMap { Int($0) }
+        var wComps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        wComps.hour = wParts.first ?? 7
+        wComps.minute = wParts.count > 1 ? wParts[1] : 0
+        _weeklyTimeDate = State(initialValue: Calendar.current.date(from: wComps) ?? Date())
+    }
+
+    private func armOrRun(key: String, action: @escaping () -> Void) {
+        if armedKey == key {
+            armedTask?.cancel()
+            armedKey = nil
+            armedSeconds = 0
+            action()
+            return
+        }
+        armedTask?.cancel()
+        armedKey = key
+        armedSeconds = 5
+        armedTask = Task { @MainActor in
+            for sec in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedKey == key else { return }
+                if sec == 0 {
+                    armedKey = nil
+                    armedSeconds = 0
+                } else {
+                    armedSeconds = sec
+                }
+            }
+        }
     }
 
     var body: some View {
         let climateOn = vehicle.telemetry?.climateOn ?? false
         let defrostOn = vehicle.telemetry?.defrostOn ?? false
+        let cp = vehicle.climatePlan
+        let activeOnce = cp?.onceDate
 
         NavigationStack {
-            VStack(spacing: 22) {
-                if let inside = vehicle.telemetry?.insideTempC {
-                    Text("Kabine nu \(Int(inside.rounded()))°C\(vehicle.telemetry?.outsideTempC.map { " · Ude \(Int($0.rounded()))°C" } ?? "")")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+            Form {
+                // 1. Live Kabinestyring nu
+                Section {
+                    VStack(spacing: 16) {
+                        if let inside = vehicle.telemetry?.insideTempC {
+                            Text("Interiør \(Int(inside.rounded()))°C\(vehicle.telemetry?.outsideTempC.map { " · Ude \(Int($0.rounded()))°C" } ?? "")")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack {
+                            Button {
+                                tempC = max(16.0, tempC - 0.5)
+                                sendLiveTemp(tempC)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.title3.weight(.bold))
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.primary.opacity(0.08), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+
+                            Text("\(EVFormat.oneDecimal(tempC))°C")
+                                .font(.system(size: 42, weight: .bold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(climateOn ? EVColors.cyan : .primary)
+
+                            Spacer()
+
+                            Button {
+                                tempC = min(28.0, tempC + 0.5)
+                                sendLiveTemp(tempC)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.title3.weight(.bold))
+                                    .frame(width: 44, height: 44)
+                                    .background(Color.primary.opacity(0.08), in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Slider(value: $tempC, in: 16...28, step: 0.5) { editing in
+                            if !editing {
+                                sendLiveTemp(tempC)
+                            }
+                        }
+                        .tint(EVColors.cyan)
+
+                        HStack(spacing: 10) {
+                            let isClimArmed = armedKey == "clim_toggle"
+                            Button {
+                                armOrRun(key: "clim_toggle") {
+                                    Task {
+                                        await store.sendVehicleCommand(
+                                            climateOn ? "climate_off" : "climate_on",
+                                            for: vehicle,
+                                            successLabel: climateOn ? "Klima slukket" : "Klima startet"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    isClimArmed ? "Bekræft (\(armedSeconds)s)" : (climateOn ? "Sluk klima" : "Tænd klima"),
+                                    systemImage: isClimArmed ? "checkmark.circle.fill" : "fan.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(isClimArmed ? EVColors.amber : (climateOn ? EVColors.cyan : .gray))
+
+                            let isDefArmed = armedKey == "def_toggle"
+                            Button {
+                                armOrRun(key: "def_toggle") {
+                                    Task {
+                                        await store.sendVehicleCommand(
+                                            defrostOn ? "defrost_off" : "defrost_on",
+                                            for: vehicle,
+                                            successLabel: defrostOn ? "Afrimning slukket" : "Max afrimning startet"
+                                        )
+                                    }
+                                }
+                            } label: {
+                                Label(
+                                    isDefArmed ? "Bekræft (\(armedSeconds)s)" : (defrostOn ? "Stop afrim" : "Max afrim"),
+                                    systemImage: isDefArmed ? "checkmark.circle.fill" : "flame.fill"
+                                )
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, minHeight: 42)
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(EVColors.amber)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                } header: {
+                    Text("Klima nu")
                 }
 
-                Text("\(EVFormat.oneDecimal(tempC)) °C")
-                    .font(.system(size: 48, weight: .bold, design: .rounded))
+                // 2. Engangs-klimaplan (fx til i morgen tidlig — synkroniseret 2-vejs med Home Assistant!)
+                Section {
+                    if let activeOnce {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: "flame.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(EVColors.emerald)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Aktiv engangs-klimaplan")
+                                        .font(.subheadline.weight(.bold))
+                                        .foregroundStyle(EVColors.emerald)
+                                    Text("Klar \(EVFormat.shortDateTime(activeOnce)) · \(EVFormat.oneDecimal(cp?.tempC ?? planTempC))°C")
+                                        .font(.caption.weight(.semibold))
+                                }
+                                Spacer()
+                            }
+
+                            if let startStr = cp?.activeStartAt, let startD = EVJSON.parseDate(startStr) {
+                                Text("Starter forvarmning kl. \(EVFormat.time(startD)) (\(cp?.leadMinutes ?? leadMinutes) min før)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Button(role: .destructive) {
+                                Task {
+                                    await store.updateClimatePlan(
+                                        for: vehicle,
+                                        fields: ["clear_once": true],
+                                        successLabel: "Engangs-klimaplan annulleret"
+                                    )
+                                }
+                            } label: {
+                                Label("Annullér engangs-klimaplan", systemImage: "xmark.circle.fill")
+                                    .font(.caption.weight(.bold))
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    // Hurtigvalg til tidspunkt
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            quickPresetChip("I morgen 06:30") { onceDeparture = makeTomorrow(hour: 6, minute: 30) }
+                            quickPresetChip("I morgen 07:00") { onceDeparture = makeTomorrow(hour: 7, minute: 0) }
+                            quickPresetChip("I morgen 08:00") { onceDeparture = makeTomorrow(hour: 8, minute: 0) }
+                            quickPresetChip("Om 30 min") { onceDeparture = Date().addingTimeInterval(30 * 60) }
+                            quickPresetChip("Om 1 time") { onceDeparture = Date().addingTimeInterval(60 * 60) }
+                        }
+                    }
+
+                    DatePicker("Klar dato & tid", selection: $onceDeparture, in: Date()...)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Ønsket temperatur")
+                            Spacer()
+                            Text("\(EVFormat.oneDecimal(planTempC)) °C")
+                                .font(.subheadline.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(EVColors.cyan)
+                        }
+                        Slider(value: $planTempC, in: 16...28, step: 0.5)
+                            .tint(EVColors.cyan)
+                    }
+
+                    Picker("Start forvarmning", selection: $leadMinutes) {
+                        ForEach([10, 15, 20, 30, 45], id: \.self) { m in
+                            Text("\(m) min før").tag(m)
+                        }
+                    }
+
+                    Picker("Sluk hvis ingen kører", selection: $stopAfterMin) {
+                        ForEach([10, 15, 20, 30], id: \.self) { m in
+                            Text("\(m) min efter").tag(m)
+                        }
+                    }
+
+                    Toggle("Brug Max Afrimning (frost)", isOn: $useDefrost)
+                        .tint(EVColors.amber)
+                    Toggle("Tillad når bilen ikke er hjemme", isOn: $allowAway)
+                        .tint(EVColors.emerald)
+                    Toggle("Hold batteri via lader under opvarmning", isOn: $holdBattery)
+                        .tint(EVColors.emerald)
+
+                    Button {
+                        let unix = Int(onceDeparture.timeIntervalSince1970.rounded())
+                        Task {
+                            await store.updateClimatePlan(
+                                for: vehicle,
+                                fields: [
+                                    "once_unix": unix,
+                                    "temp_c": planTempC,
+                                    "lead_minutes": leadMinutes,
+                                    "stop_after_minutes": stopAfterMin,
+                                    "defrost": useDefrost,
+                                    "allow_away": allowAway,
+                                    "hold_battery": holdBattery,
+                                ],
+                                successLabel: "Engangs-klimaplan sat til kl. \(EVFormat.time(onceDeparture))"
+                            )
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Label("Gem engangs-klimaplan", systemImage: "calendar.badge.clock")
+                                .font(.subheadline.weight(.bold))
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .listRowBackground(EVColors.emerald)
+                    .foregroundStyle(.white)
+                } header: {
+                    HStack {
+                        Text("Engangs-klimaplan (fx til i morgen)")
+                        Spacer()
+                        if cp?.haSynced == true {
+                            Text("HA-synk")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(EVColors.emerald)
+                        }
+                    }
+                } footer: {
+                    if let status = cp?.statusText, !status.isEmpty {
+                        Text("Seneste status: \(status)")
+                    } else {
+                        Text("Synkroniseres automatisk 2-vejs med din Home Assistant 'klar kl.'-klimaplan og slukker selv igen, hvis ingen kører.")
+                    }
+                }
+
+                // 3. Fast uge-forvarmning
+                Section("Fast uge-forvarmning") {
+                    Toggle("Aktivér fast ugeskema", isOn: $weeklyEnabled)
+                        .tint(EVColors.emerald)
+
+                    if weeklyEnabled {
+                        DatePicker("Klar kl.", selection: $weeklyTimeDate, displayedComponents: .hourAndMinute)
+
+                        HStack(spacing: 6) {
+                            ForEach([(1, "M"), (2, "T"), (3, "O"), (4, "T"), (5, "F"), (6, "L"), (7, "S")], id: \.0) { day, lbl in
+                                let sel = weeklyDays.contains(day)
+                                Button {
+                                    if sel && weeklyDays.count > 1 {
+                                        weeklyDays.remove(day)
+                                    } else {
+                                        weeklyDays.insert(day)
+                                    }
+                                } label: {
+                                    Text(lbl)
+                                        .font(.caption.weight(.bold))
+                                        .frame(maxWidth: .infinity, minHeight: 34)
+                                        .foregroundStyle(sel ? .white : .secondary)
+                                        .background(sel ? EVColors.cyan : Color.primary.opacity(0.08), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Button("Gem uge-forvarmning") {
+                        Task {
+                            await store.updateClimatePlan(
+                                for: vehicle,
+                                fields: [
+                                    "weekly_enabled": weeklyEnabled,
+                                    "weekly_time": EVFormat.time(weeklyTimeDate),
+                                    "weekly_days": Array(weeklyDays).sorted(),
+                                    "temp_c": planTempC,
+                                    "lead_minutes": leadMinutes,
+                                    "stop_after_minutes": stopAfterMin,
+                                    "allow_away": allowAway,
+                                    "hold_battery": holdBattery,
+                                ],
+                                successLabel: weeklyEnabled ? "Uge-forvarmning gemt" : "Uge-forvarmning slået fra"
+                            )
+                        }
+                    }
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(EVColors.cyan)
-
-                Slider(value: $tempC, in: 16...28, step: 0.5)
-                    .tint(EVColors.cyan)
-                    .padding(.horizontal)
-
-                HStack(spacing: 12) {
-                    Button {
-                        Task {
-                            await store.sendVehicleCommand(
-                                climateOn ? "climate_off" : "climate_on",
-                                for: vehicle,
-                                successLabel: climateOn ? "Klima slukket" : "Klima startet"
-                            )
-                        }
-                    } label: {
-                        Label(climateOn ? "Sluk klima" : "Tænd klima", systemImage: "fan.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(climateOn ? EVColors.cyan : .gray)
-
-                    Button {
-                        Task {
-                            await store.sendVehicleCommand(
-                                defrostOn ? "defrost_off" : "defrost_on",
-                                for: vehicle,
-                                successLabel: defrostOn ? "Afrimning slukket" : "Max afrimning startet"
-                            )
-                        }
-                    } label: {
-                        Label(defrostOn ? "Stop afrim" : "Max afrim", systemImage: "flame.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(EVColors.amber)
                 }
-                .padding(.horizontal)
-
-                Spacer()
             }
-            .padding(24)
-            .navigationTitle("Klima")
+            .navigationTitle("Klima · \(vehicle.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Sæt temp") {
-                        Task {
-                            await store.sendVehicleCommand(
-                                "set_temps",
-                                params: ["temp": tempC],
-                                for: vehicle,
-                                successLabel: "Temperatur sat til \(EVFormat.oneDecimal(tempC)) °C"
-                            )
-                            dismiss()
-                        }
-                    }
-                }
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.large])
+    }
+
+    private func sendLiveTemp(_ val: Double) {
+        Task {
+            await store.sendVehicleCommand(
+                "set_temps",
+                params: ["temp": val],
+                for: vehicle,
+                successLabel: "Temperatur sat til \(EVFormat.oneDecimal(val)) °C"
+            )
+        }
+    }
+
+    private func makeTomorrow(hour: Int, minute: Int) -> Date {
+        let cal = Calendar.current
+        let tom = cal.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        var comps = cal.dateComponents([.year, .month, .day], from: tom)
+        comps.hour = hour
+        comps.minute = minute
+        return cal.date(from: comps) ?? Date()
+    }
+
+    private func quickPresetChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(EVColors.cyan.opacity(0.16), in: Capsule())
+                .foregroundStyle(EVColors.cyan)
+        }
+        .buttonStyle(.plain)
     }
 }
 

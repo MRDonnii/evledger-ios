@@ -803,6 +803,84 @@ enum EVVehicleActivity: Equatable, Sendable {
     }
 }
 
+struct EVClimatePlan: Codable, Sendable, Equatable {
+    let onceAt: String?
+    let onceUnix: Int?
+    let weeklyEnabled: Bool
+    let weeklyTime: String
+    let weeklyDays: [Int]
+    let tempC: Double
+    let leadMinutes: Int
+    let stopAfterMin: Int
+    let minBatteryPct: Int
+    let allowAway: Bool
+    let holdBattery: Bool
+    let defrost: Bool
+    let statusText: String?
+    let activeKind: String?
+    let activeGoalAt: String?
+    let activeStartAt: String?
+    let haSynced: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case onceAt = "once_at"
+        case onceUnix = "once_unix"
+        case weeklyEnabled = "weekly_enabled"
+        case weeklyTime = "weekly_time"
+        case weeklyDays = "weekly_days"
+        case tempC = "temp_c"
+        case leadMinutes = "lead_minutes"
+        case stopAfterMin = "stop_after_minutes"
+        case minBatteryPct = "min_battery_pct"
+        case allowAway = "allow_away"
+        case holdBattery = "hold_battery"
+        case defrost
+        case statusText = "status_text"
+        case activeKind = "active_kind"
+        case activeGoalAt = "active_goal_at"
+        case activeStartAt = "active_start_at"
+        case haSynced = "ha_synced"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        onceAt = try? c.decodeIfPresent(String.self, forKey: .onceAt)
+        onceUnix = c.decodeLossyInt(forKey: .onceUnix)
+        weeklyEnabled = c.decodeLossyBool(forKey: .weeklyEnabled) ?? false
+        weeklyTime = (try? c.decodeIfPresent(String.self, forKey: .weeklyTime)) ?? "07:00"
+        weeklyDays = (try? c.decodeIfPresent([Int].self, forKey: .weeklyDays)) ?? [1, 2, 3, 4, 5]
+        tempC = c.decodeLossyDouble(forKey: .tempC) ?? 21.0
+        leadMinutes = c.decodeLossyInt(forKey: .leadMinutes) ?? 20
+        stopAfterMin = c.decodeLossyInt(forKey: .stopAfterMin) ?? 15
+        minBatteryPct = c.decodeLossyInt(forKey: .minBatteryPct) ?? 30
+        allowAway = c.decodeLossyBool(forKey: .allowAway) ?? false
+        holdBattery = c.decodeLossyBool(forKey: .holdBattery) ?? false
+        defrost = c.decodeLossyBool(forKey: .defrost) ?? false
+        statusText = try? c.decodeIfPresent(String.self, forKey: .statusText)
+        activeKind = try? c.decodeIfPresent(String.self, forKey: .activeKind)
+        activeGoalAt = try? c.decodeIfPresent(String.self, forKey: .activeGoalAt)
+        activeStartAt = try? c.decodeIfPresent(String.self, forKey: .activeStartAt)
+        haSynced = c.decodeLossyBool(forKey: .haSynced) ?? false
+    }
+
+    var onceDate: Date? {
+        if let u = onceUnix, u > Int(Date().timeIntervalSince1970) {
+            return Date(timeIntervalSince1970: TimeInterval(u))
+        }
+        if let d = EVJSON.parseDate(onceAt), d > Date() {
+            return d
+        }
+        return nil
+    }
+
+    var nextGoalDate: Date? {
+        if let d = EVJSON.parseDate(activeGoalAt), d > Date() {
+            return d
+        }
+        return onceDate
+    }
+}
+
 struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
     let id: String
     let name: String
@@ -826,6 +904,7 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
     let defaultImageURL: String?
     let supportsCommands: Bool
     let telemetry: EVTelemetry?
+    let climatePlan: EVClimatePlan?
     let activeTripRoute: [[Double]]
     let deadline: String?
     let activeScheduleLabel: String?
@@ -865,6 +944,7 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         case resolvedImageURL = "resolved_image_url"
         case defaultImageURL = "default_image_url"
         case supportsCommands = "supports_commands"
+        case climatePlan = "climate_plan"
         case activeTripRoute = "active_trip_route"
         case activeScheduleLabel = "active_schedule_label"
         case deferredReason = "deferred_reason"
@@ -910,6 +990,7 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         defaultImageURL = try? c.decodeIfPresent(String.self, forKey: .defaultImageURL)
         supportsCommands = c.decodeLossyBool(forKey: .supportsCommands) ?? false
         telemetry = try? c.decodeIfPresent(EVTelemetry.self, forKey: .telemetry)
+        climatePlan = try? c.decodeIfPresent(EVClimatePlan.self, forKey: .climatePlan)
         activeTripRoute = (try? c.decodeIfPresent([[Double]].self, forKey: .activeTripRoute)) ?? []
         deadline = try? c.decodeIfPresent(String.self, forKey: .deadline)
         activeScheduleLabel = try? c.decodeIfPresent(String.self, forKey: .activeScheduleLabel)
