@@ -1,14 +1,26 @@
 import Foundation
 
-/// De to designs, brugeren kan vælge imellem
+/// De fire Tesla-designs, brugeren kan vælge imellem
 enum EVWidgetDesign: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Mørk: bilen under lyset i garagen
     case garage
     /// Lys: procenten på væggen bag bilen
     case showroom
+    /// Mørk: helt tæt på stikket med farvet glød på ladeporten
+    case port
+    /// Lys: som ladeskærmen inde i bilen med P R N D og stort batteri
+    case screen
 
     var id: String { rawValue }
-    var title: String { self == .garage ? "Garagen" : "Showroom" }
+    var isDark: Bool { self == .garage || self == .port }
+    var title: String {
+        switch self {
+        case .garage: "Garagen"
+        case .showroom: "Showroom"
+        case .port: "Ladeporten"
+        case .screen: "Bilens skærm"
+        }
+    }
 }
 
 /// Det, widgets, låseskærm og Dynamic Island fortæller om én bil. Rene data, så alle flader siger det samme.

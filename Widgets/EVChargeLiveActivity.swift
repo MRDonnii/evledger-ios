@@ -37,14 +37,26 @@ struct EVChargeLiveActivity: Widget {
                         .font(.evLabel(12))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
-                        EVChargeBar(story: story, accent: accent, ink: .white, height: 6)
+                        if story.design == .screen {
+                            EVScreenBatteryBar(story: story, height: 10, cornerRadius: 3, darkTrack: true)
+                        } else {
+                            EVChargeBar(story: story, accent: accent, ink: .white, height: 6)
+                        }
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 6)
                 }
             } compactLeading: {
-                EVCarImage(story: story, design: .garage, size: .mini)
-                    .frame(width: 34, height: 20)
+                switch story.design {
+                case .port:
+                    EVPortGlowDot(color: accent)
+                case .screen:
+                    EVScreenBatteryBar(story: story, height: 14, cornerRadius: 3.5, darkTrack: true)
+                        .frame(width: 40, height: 14)
+                case .garage, .showroom:
+                    EVCarImage(story: story, design: .garage, size: .mini)
+                        .frame(width: 34, height: 20)
+                }
             } compactTrailing: {
                 Text(story.islandText(isStale: context.isStale))
                     .font(.system(size: 15, weight: .semibold))

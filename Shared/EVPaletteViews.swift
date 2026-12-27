@@ -170,7 +170,7 @@ struct EVNextChargeSmallView: View {
             Spacer(minLength: 4)
             Text(summary.amounts).font(.evLabel(12))
             Text(summary.footer).font(.evLabel(11)).opacity(0.65).padding(.top, 2)
-            EVChargeBar(story: data.story, accent: theme.accent(data.story), ink: theme.ink).padding(.top, 8)
+            EVChargeBar(story: data.story, accent: theme.accent(data.story), ink: theme.ink, design: data.design).padding(.top, 8)
         }
         .lineLimit(1)
         .minimumScaleFactor(0.75)
@@ -249,7 +249,7 @@ struct EVNextChargeMediumView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 4)
             if data.slots.isEmpty {
-                EVChargeBar(story: data.story, accent: accent, ink: data.theme.ink)
+                EVChargeBar(story: data.story, accent: accent, ink: data.theme.ink, design: data.design)
             } else {
                 EVPriceBars(slots: data.slots, blocks: data.blocks, ink: data.theme.ink, accent: accent).frame(height: 34)
             }
@@ -465,7 +465,7 @@ struct EVRangeSmallView: View {
                 Spacer(minLength: 4)
                 Text(data.overdue ? "Skulle lade nu" : short(story)).font(.evLabel(11)).foregroundStyle(accent)
             }
-            EVChargeBar(story: story, accent: accent, ink: theme.ink).padding(.top, 6)
+            EVChargeBar(story: story, accent: accent, ink: theme.ink, design: data.design).padding(.top, 6)
         }
         .lineLimit(1)
         .minimumScaleFactor(0.75)
@@ -542,7 +542,7 @@ struct EVAllCarsMediumView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.vertical, 2)
             Text(evShortStatus(car)).font(.evLabel(12)).foregroundStyle(accent)
-            EVChargeBar(story: car.story, accent: accent, ink: theme.ink).padding(.top, 6)
+            EVChargeBar(story: car.story, accent: accent, ink: theme.ink, design: design).padding(.top, 6)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -562,7 +562,7 @@ struct EVAllCarsMediumView: View {
                 EVCarImage(story: car.story, design: design)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            EVChargeBar(story: car.story, accent: accent, ink: theme.ink).padding(.top, 8)
+            EVChargeBar(story: car.story, accent: accent, ink: theme.ink, design: design).padding(.top, 8)
         }
         .padding(EdgeInsets(top: 12, leading: 17, bottom: 15, trailing: 17))
     }
@@ -623,7 +623,7 @@ struct EVAllCarsLargeView: View {
                     Text(car.rangeText ?? "").opacity(0.7)
                 }
                 .font(.evLabel(12))
-                EVChargeBar(story: car.story, accent: accent, ink: theme.ink).padding(.top, tight ? 2 : 4)
+                EVChargeBar(story: car.story, accent: accent, ink: theme.ink, design: design).padding(.top, tight ? 2 : 4)
             }
         }
     }
@@ -645,7 +645,7 @@ struct EVAllCarsLargeView: View {
                     Text("Mål \(car.story.target) % · klar til \(car.readyBy)").font(.evLabel(12)).opacity(0.7)
                 }
             }
-            EVChargeBar(story: car.story, accent: accent, ink: theme.ink, height: 5).padding(.top, 8)
+            EVChargeBar(story: car.story, accent: accent, ink: theme.ink, height: 5, design: design).padding(.top, 8)
         }
     }
 }

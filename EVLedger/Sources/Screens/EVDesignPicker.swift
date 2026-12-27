@@ -1,14 +1,19 @@
 import SwiftUI
 
-/// Vælg mellem de to widget-designs ved at trykke på dem. Viser din egen bil, hvis der er data.
+/// Vælg mellem de fire widget-designs ved at trykke på dem. Viser din egen bil, hvis der er data.
 struct EVDesignPicker: View {
     @Binding var design: EVWidgetDesign
     let vehicle: EVVehicle?
     let charger: EVCharger?
     let state: EVState?
 
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12),
+    ]
+
     var body: some View {
-        HStack(spacing: 14) {
+        LazyVGrid(columns: columns, spacing: 14) {
             ForEach(EVWidgetDesign.allCases) { option in
                 Button {
                     design = option
@@ -24,6 +29,8 @@ struct EVDesignPicker: View {
                             )
                         Label(option.title, systemImage: design == option ? "checkmark.circle.fill" : "circle")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .foregroundStyle(design == option ? EVColors.emerald : Color.secondary)
                     }
                 }
@@ -42,6 +49,7 @@ struct EVDesignPicker: View {
         if let vehicle, let state {
             story = EVChargeStory(vehicle: vehicle, charger: charger, currency: state.currency, now: now)
         }
+        story.design = option
         return EVCarWidgetData(name: vehicle?.name ?? "Bilen", story: story, design: option, rangeKm: vehicle?.rangeKm ?? 306,
                                readyBy: vehicle?.readyBy ?? "06:30", priceNow: state?.priceNow, slots: [], blocks: [], staleSince: nil)
     }

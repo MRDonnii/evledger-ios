@@ -20,13 +20,15 @@ struct EVLedgerWidgetBundle: WidgetBundle {
 // MARK: - Widget Configuration Intent (vælg specifik bil pr. widget)
 
 enum EVDesignChoice: String, AppEnum {
-    case app, garage, showroom
+    case app, garage, showroom, port, screen
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Design"
     static let caseDisplayRepresentations: [EVDesignChoice: DisplayRepresentation] = [
         .app: "Som valgt i appen",
         .garage: "Garagen (mørk)",
         .showroom: "Showroom (lys)",
+        .port: "Ladeporten (mørk)",
+        .screen: "Bilens skærm (lys)",
     ]
 
     var design: EVWidgetDesign { EVWidgetDesign(rawValue: rawValue) ?? EVSharedSettings.widgetDesign }

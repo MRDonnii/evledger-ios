@@ -71,7 +71,9 @@ final class EVPaletteTests: XCTestCase {
         let snap = try snapshot([tesla, other])
         let first = try XCTUnwrap(snap.state.vehicles["t"])
         let second = try XCTUnwrap(snap.state.vehicles["z"])
-        XCTAssertEqual(EVWidgetDesign.allCases.map(\.rawValue), ["garage", "showroom"])
+        XCTAssertEqual(EVWidgetDesign.allCases.map(\.rawValue), ["garage", "showroom", "port", "screen"])
+        XCTAssertEqual(EVWidgetDesign.allCases.map(\.isDark), [true, false, true, false])
+        XCTAssertEqual(EVWidgetDesign.allCases.map(\.title), ["Garagen", "Showroom", "Ladeporten", "Bilens skærm"])
         for design in EVWidgetDesign.allCases {
             let data = EVWidgetData.car(snap, vehicle: first, design: design, now: now)
             XCTAssertTrue(data.story.isTesla)

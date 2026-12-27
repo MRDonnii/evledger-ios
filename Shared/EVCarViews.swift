@@ -1,21 +1,59 @@
 import SwiftUI
 import WidgetKit
 
-// MARK: - De to designs
+// MARK: - De fire designs
 
 /// Farver og flader for et design. Tilstanden giver accentfarven: blå = sat til at lade, grøn = lader.
 struct EVTheme {
     let design: EVWidgetDesign
 
-    var ink: Color { design == .garage ? .white : Color(evHex: 0x15171A) }
+    var ink: Color {
+        switch design {
+        case .garage, .port: .white
+        case .showroom: Color(evHex: 0x15171A)
+        case .screen: Color(evHex: 0x1B1D20)
+        }
+    }
 
     func accent(_ story: EVChargeStory) -> Color {
-        let dark = design == .garage
+        let dark = design.isDark
         switch story.mood {
         case .planned: return Color(evHex: dark ? 0x4AA3FF : 0x1F6FD6)
         case .charging: return Color(evHex: dark ? 0x35D76B : 0x16803C)
         case .alert: return Color(evHex: dark ? 0xFF6B5E : 0xC8281C)
         case .calm: return ink
+        }
+    }
+
+    /// Glødfarve ved stikket i Ladeporten-designet
+    func portGlow(_ story: EVChargeStory) -> Color {
+        switch story.mood {
+        case .planned: Color(evHex: 0x4AA3FF)
+        case .charging: Color(evHex: 0x35D76B)
+        case .alert: Color(evHex: 0xFF6B5E)
+        case .calm: Color(evHex: 0xDCE3EC, opacity: 0.72)
+        }
+    }
+
+    /// Batterifyld-gradient til Bilens skærm
+    func batteryGradient(_ story: EVChargeStory) -> LinearGradient {
+        let colors: [Color]
+        switch story.mood {
+        case .planned: colors = [Color(evHex: 0x2B7FE0), Color(evHex: 0x62B4FF)]
+        case .charging: colors = [Color(evHex: 0x1FAE50), Color(evHex: 0x4AE682)]
+        case .alert: colors = [Color(evHex: 0xD9382C), Color(evHex: 0xFF6B5E)]
+        case .calm: colors = [Color(evHex: 0x4A505A), Color(evHex: 0x767E8A)]
+        }
+        return LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
+    }
+
+    /// Halvgennemsigtig mål-zone i Bilens skærm
+    func batteryTargetTint(_ story: EVChargeStory) -> Color {
+        switch story.mood {
+        case .planned: Color(evHex: 0x4AA3FF, opacity: 0.28)
+        case .charging: Color(evHex: 0x35D76B, opacity: 0.28)
+        case .alert: Color(evHex: 0xFF6B5E, opacity: 0.26)
+        case .calm: Color(evHex: 0x6A727E, opacity: 0.22)
         }
     }
 
@@ -30,7 +68,14 @@ struct EVTheme {
     }
 
     /// Hovedfarven, til flader hvor iOS kun tager én farve
-    var paper: Color { Color(evHex: design == .garage ? 0x17181B : 0xF1F3F5) }
+    var paper: Color {
+        switch design {
+        case .garage: Color(evHex: 0x17181B)
+        case .showroom: Color(evHex: 0xF1F3F5)
+        case .port: Color(evHex: 0x08090B)
+        case .screen: Color(evHex: 0xECEEF1)
+        }
+    }
 }
 
 extension Color {
@@ -79,6 +124,19 @@ struct EVRoomBackground: View {
                     center: UnitPoint(x: spot.x, y: 0.88), startRadiusFraction: 0, endRadiusFraction: 0.45
                 )
             }
+        case .port:
+            EllipticalGradient(
+                colors: [Color(evHex: 0x2C3037), Color(evHex: 0x08090B)],
+                center: UnitPoint(x: 0.7, y: 0.4),
+                startRadiusFraction: 0,
+                endRadiusFraction: 0.78
+            )
+        case .screen:
+            LinearGradient(
+                colors: [Color(evHex: 0xF3F4F6), Color(evHex: 0xE4E6E9)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
     }
 }
@@ -101,7 +159,7 @@ struct EVCarImage: View {
     var body: some View {
         if story.isTesla {
             picture
-                .shadow(color: .black.opacity(size == .mini ? 0 : (design == .garage ? 0.6 : 0.3)), radius: 5, y: 5)
+                .shadow(color: .black.opacity(size == .mini ? 0 : (design.isDark ? 0.6 : 0.28)), radius: 5, y: 5)
                 .accessibilityHidden(true)
         } else {
             Image(systemName: "car.side.fill")
@@ -182,28 +240,211 @@ struct EVWallNumber: View {
     private var fitted: CGFloat { story.socText.count > 2 ? size * 0.8 : size }
 }
 
-/// Batteriet som en streg med mærke ved målet
+/// Batteriet som en streg med mærke ved målet (eller tyk Tesla-skærm-bar i Bilens skærm)
 struct EVChargeBar: View {
     let story: EVChargeStory
     let accent: Color
     let ink: Color
     var height: CGFloat = 4
+    var design: EVWidgetDesign? = nil
+
+    var body: some View {
+        if design == .screen {
+            EVScreenBatteryBar(story: story, height: max(height + 5, 11))
+        } else {
+            GeometryReader { geo in
+                let level = CGFloat(min(100, max(0, story.soc ?? 0))) / 100
+                let goal = CGFloat(min(100, max(0, story.target))) / 100
+                ZStack(alignment: .leading) {
+                    Capsule().fill(ink.opacity(0.18))
+                    Capsule().fill(accent).frame(width: geo.size.width * level).widgetAccentable()
+                }
+                .overlay(alignment: .leading) {
+                    if story.isChargeEvent {
+                        Capsule().fill(ink)
+                            .frame(width: 2, height: height + 6)
+                            .offset(x: geo.size.width * goal - 2)
+                    }
+                }
+            }
+            .frame(height: height)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Design 11 (Ladeporten): tæt på Model 3-stikket med farvet glød og mørk tekstfade.
+/// Ikke-Tesla-biler falder tilbage til standard-bilvisningen i samme mørke rum.
+struct EVChargePortBackdrop: View {
+    enum Layout { case square, wide, card }
+
+    let story: EVChargeStory
+    let layout: Layout
+    @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
         GeometryReader { geo in
-            let level = CGFloat(min(100, max(0, story.soc ?? 0))) / 100
-            let goal = CGFloat(min(100, max(0, story.target))) / 100
-            ZStack(alignment: .leading) {
-                Capsule().fill(ink.opacity(0.18))
-                Capsule().fill(accent).frame(width: geo.size.width * level).widgetAccentable()
-            }
-            .overlay(alignment: .leading) {
-                if story.isChargeEvent {
-                    Capsule().fill(ink)
-                        .frame(width: 2, height: height + 6)
-                        .offset(x: geo.size.width * goal - 2)
+            let w = geo.size.width
+            let h = geo.size.height
+            let glow = EVTheme(design: .port).portGlow(story)
+            let spot = glowPoint
+            ZStack {
+                portPicture
+                    .frame(width: w, height: h)
+                    .clipped()
+                if renderingMode == .fullColor {
+                    RadialGradient(
+                        stops: [
+                            .init(color: glow, location: 0),
+                            .init(color: glow.opacity(0.45), location: 0.24),
+                            .init(color: .clear, location: 0.68),
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: layout == .square ? min(w, h) * 0.42 : min(w, h) * 0.48
+                    )
+                    .frame(width: min(w, h) * 0.96, height: min(w, h) * 0.96)
+                    .blendMode(.screen)
+                    .position(x: w * spot.x, y: h * spot.y)
+                    fadeOverlay
                 }
             }
+            .frame(width: w, height: h)
+            .clipped()
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var assetName: String {
+        switch layout {
+        case .square: "car_port_square"
+        case .wide: "car_port_wide"
+        case .card: "car_port_card"
+        }
+    }
+
+    /// Ladestikkets relative centrum i de beskårne car_port_*-billeder
+    private var glowPoint: UnitPoint {
+        switch layout {
+        case .square: UnitPoint(x: 0.266, y: 0.176)
+        case .wide: UnitPoint(x: 0.627, y: 0.229)
+        case .card: UnitPoint(x: 0.640, y: 0.250)
+        }
+    }
+
+    @ViewBuilder
+    private var portPicture: some View {
+        let img = Image(assetName).resizable()
+        if #available(iOS 18.0, *) {
+            img.widgetAccentedRenderingMode(.fullColor).scaledToFill()
+        } else {
+            img.scaledToFill()
+        }
+    }
+
+    @ViewBuilder
+    private var fadeOverlay: some View {
+        switch layout {
+        case .square:
+            LinearGradient(stops: [
+                .init(color: Color(evHex: 0x050607), location: 0),
+                .init(color: Color(evHex: 0x050607, opacity: 0.85), location: 0.34),
+                .init(color: Color(evHex: 0x050607, opacity: 0.35), location: 0.56),
+                .init(color: .clear, location: 0.78),
+            ], startPoint: .bottom, endPoint: .top)
+        case .wide, .card:
+            LinearGradient(stops: [
+                .init(color: Color(evHex: 0x050607), location: 0),
+                .init(color: Color(evHex: 0x050607, opacity: 0.92), location: 0.28),
+                .init(color: Color(evHex: 0x050607, opacity: 0.52), location: 0.48),
+                .init(color: .clear, location: 0.72),
+            ], startPoint: .leading, endPoint: .trailing)
+        }
+    }
+}
+
+/// Lysende ladeport-prik til Dynamic Island i Ladeporten-designet
+struct EVPortGlowDot: View {
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(color.opacity(0.45))
+                .frame(width: 20, height: 20)
+                .blur(radius: 4)
+            Circle()
+                .fill(color)
+                .frame(width: 11, height: 11)
+                .widgetAccentable()
+        }
+        .frame(width: 24, height: 20)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Design 12 (Bilens skærm): P R N D gearindikator øverst til højre
+struct EVScreenGearStrip: View {
+    let isDriving: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            gear("P", active: !isDriving)
+            gear("R", active: false)
+            gear("N", active: false)
+            gear("D", active: isDriving)
+        }
+        .font(.system(size: 11, weight: .semibold))
+        .accessibilityHidden(true)
+    }
+
+    private func gear(_ letter: String, active: Bool) -> some View {
+        Text(letter)
+            .fontWeight(active ? .bold : .semibold)
+            .foregroundStyle(active ? Color(evHex: 0x1B1D20) : Color(evHex: 0xA4A9B0))
+    }
+}
+
+/// Design 12 (Bilens skærm): stort Tesla-batteri med farvegradient, mål-zone og mørk grænsestreg
+struct EVScreenBatteryBar: View {
+    let story: EVChargeStory
+    var height: CGFloat = 30
+    var cornerRadius: CGFloat? = nil
+    var darkTrack = false
+
+    var body: some View {
+        let theme = EVTheme(design: .screen)
+        let radius = cornerRadius ?? max(4, height * 0.22)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let level = CGFloat(min(100, max(0, story.soc ?? 0))) / 100
+            let goal = CGFloat(min(100, max(0, story.target))) / 100
+            let markerW: CGFloat = height <= 16 ? 2 : 3
+            let markerX = min(max(0, w * goal - markerW / 2), max(0, w - markerW))
+            ZStack(alignment: .leading) {
+                shape.fill(darkTrack ? Color(evHex: 0x2F3339) : Color(evHex: 0xCFD3D8))
+                if goal > level {
+                    Rectangle()
+                        .fill(theme.batteryTargetTint(story))
+                        .frame(width: w * goal, height: h)
+                }
+                Rectangle()
+                    .fill(theme.batteryGradient(story))
+                    .frame(width: w * level, height: h)
+                    .widgetAccentable()
+                if story.target > 0 && story.target <= 100 {
+                    Rectangle()
+                        .fill(darkTrack ? Color.white.opacity(0.92) : Color(evHex: 0x1B1D20))
+                        .frame(width: markerW, height: h)
+                        .offset(x: markerX)
+                }
+            }
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(Color.black.opacity(darkTrack ? 0.25 : 0.1), lineWidth: 0.75)
+            )
         }
         .frame(height: height)
         .accessibilityHidden(true)
@@ -340,6 +581,52 @@ struct EVCarSmallView: View {
                     }
                     .padding(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
                 }
+            case .port:
+                if story.isTesla {
+                    ZStack(alignment: .topLeading) {
+                        EVChargePortBackdrop(story: story, layout: .square)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Spacer(minLength: 0)
+                            EVThinPercent(text: story.socText, size: 44)
+                            Text(data.status).font(.evLabel(12)).foregroundStyle(accent).padding(.top, 2)
+                        }
+                        .padding(EdgeInsets(top: 12, leading: 14, bottom: 13, trailing: 14))
+                    }
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        EVCarImage(story: story, design: .port)
+                            .frame(width: geo.size.width * 0.84)
+                            .position(x: geo.size.width * 0.57, y: geo.size.height * 0.56)
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(alignment: .top) {
+                                EVThinPercent(text: story.socText, size: 38)
+                                Spacer(minLength: 2)
+                                Text(data.caption).font(.evLabel(11)).opacity(0.8).padding(.top, 6)
+                            }
+                            Spacer(minLength: 0)
+                            Text(data.status).font(.evLabel(12)).foregroundStyle(accent)
+                            EVChargeBar(story: story, accent: accent, ink: theme.ink).padding(.top, 6)
+                        }
+                        .padding(EdgeInsets(top: 10, leading: 14, bottom: 14, trailing: 14))
+                    }
+                }
+            case .screen:
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center) {
+                        Text("\(story.socText) %").font(.evLabel(13)).monospacedDigit()
+                        Spacer(minLength: 4)
+                        EVScreenGearStrip(isDriving: story.phase == .driving)
+                    }
+                    EVCarImage(story: story, design: .screen)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .padding(.vertical, 3)
+                    EVScreenBatteryBar(story: story, height: 28)
+                    Text(data.staleSince.map { EVFormat.seenCapital($0) } ?? data.status)
+                        .font(.evLabel(12))
+                        .foregroundStyle(story.mood == .alert ? accent : theme.ink)
+                        .padding(.top, 8)
+                }
+                .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
             }
         }
         .lineLimit(1)
@@ -394,6 +681,67 @@ struct EVCarMediumView: View {
                     .frame(width: geo.size.width * 0.44, alignment: .leading)
                     .padding(EdgeInsets(top: 13, leading: 17, bottom: 14, trailing: 0))
                 }
+            case .port:
+                if story.isTesla {
+                    let subline = [data.caption, data.costText ?? data.priceText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    ZStack(alignment: .topLeading) {
+                        EVChargePortBackdrop(story: story, layout: .wide)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(data.status).font(.evLabel(13)).foregroundStyle(accent)
+                            EVThinPercent(text: story.socText, size: 64)
+                            Spacer(minLength: 0)
+                            Text(data.timeText).font(.evLabel(12))
+                            if !subline.isEmpty {
+                                Text(subline).font(.evLabel(12)).opacity(0.72).padding(.top, 1)
+                            }
+                        }
+                        .frame(maxWidth: geo.size.width * 0.56, alignment: .leading)
+                        .padding(EdgeInsets(top: 13, leading: 17, bottom: 14, trailing: 12))
+                    }
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        EVCarImage(story: story, design: .port)
+                            .frame(width: geo.size.width * 0.54)
+                            .position(x: geo.size.width * 0.69, y: geo.size.height * 0.47)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(data.status).font(.evLabel(13)).foregroundStyle(accent)
+                            EVThinPercent(text: story.socText, size: 56)
+                            Text(data.caption).font(.evLabel(12)).opacity(0.8)
+                            Spacer(minLength: 0)
+                            HStack {
+                                Text(data.timeText)
+                                Spacer(minLength: 6)
+                                Text(data.costText ?? data.priceText ?? "").opacity(0.8)
+                            }
+                            .font(.evLabel(12))
+                            EVChargeBar(story: story, accent: accent, ink: theme.ink).padding(.top, 7)
+                        }
+                        .padding(EdgeInsets(top: 13, leading: 17, bottom: 15, trailing: 17))
+                    }
+                }
+            case .screen:
+                let rightMeta = [data.caption, data.costText ?? data.priceText].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .top, spacing: 8) {
+                        EVCarImage(story: story, design: .screen)
+                            .frame(width: geo.size.width * 0.4, height: geo.size.height * 0.46)
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            EVScreenGearStrip(isDriving: story.phase == .driving)
+                            EVThinPercent(text: story.socText, size: 46)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    EVScreenBatteryBar(story: story, height: 32)
+                    HStack {
+                        Text(story.isChargeEvent ? data.timeText : data.status)
+                        Spacer(minLength: 8)
+                        Text(rightMeta).opacity(0.62)
+                    }
+                    .font(.evLabel(12))
+                    .padding(.top, 8)
+                }
+                .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
             }
         }
         .lineLimit(1)
@@ -443,7 +791,7 @@ struct EVCarHero: View {
         let accent = theme.accent(story)
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
-            let carWidth = min(w * (data.design == .garage ? 0.62 : 0.56), h * 1.2)
+            let carWidth = min(w * (data.design.isDark ? 0.62 : 0.56), h * 1.2)
             ZStack(alignment: .topLeading) {
                 EVRoomBackground(design: data.design, spot: UnitPoint(x: 0.6, y: 0.6))
                 switch data.design {
@@ -472,6 +820,44 @@ struct EVCarHero: View {
                         Text("Mål \(story.target) %").font(.evLabel(12)).opacity(0.65)
                     }
                     .padding(16)
+                case .port:
+                    if story.isTesla {
+                        EVChargePortBackdrop(story: story, layout: .wide)
+                    } else {
+                        EVCarImage(story: story, design: .port)
+                            .frame(width: carWidth)
+                            .position(x: w - carWidth / 2 - 8, y: h * 0.6)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(story.sentence(name: data.name, overdue: data.overdue)).font(.evLabel(14)).foregroundStyle(accent)
+                        EVThinPercent(text: story.socText, size: min(76, h * 0.38))
+                        Spacer(minLength: 0)
+                        Text(data.caption).font(.evLabel(13))
+                        Text("Mål \(story.target) %").font(.evLabel(12)).opacity(0.72)
+                    }
+                    .padding(16)
+                case .screen:
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .center) {
+                            Text(story.sentence(name: data.name, overdue: data.overdue))
+                                .font(.evLabel(14))
+                                .foregroundStyle(story.mood == .alert ? accent : theme.ink)
+                            Spacer(minLength: 8)
+                            EVScreenGearStrip(isDriving: story.phase == .driving)
+                        }
+                        HStack(alignment: .center, spacing: 8) {
+                            EVCarImage(story: story, design: .screen)
+                                .frame(maxWidth: w * 0.54, maxHeight: h * 0.48)
+                            Spacer(minLength: 4)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                EVThinPercent(text: story.socText, size: min(62, h * 0.3))
+                                Text(data.caption).font(.evLabel(12)).opacity(0.72)
+                                Text("Mål \(story.target) %").font(.evLabel(11)).opacity(0.6)
+                            }
+                        }
+                        .frame(maxHeight: .infinity)
+                    }
+                    .padding(16)
                 }
             }
         }
@@ -491,7 +877,11 @@ struct EVPlanPanel: View {
         let theme = data.theme
         let accent = theme.accent(data.story)
         VStack(alignment: .leading, spacing: 0) {
-            EVChargeBar(story: data.story, accent: accent, ink: theme.ink, height: 5)
+            if data.design == .screen {
+                EVScreenBatteryBar(story: data.story, height: 18)
+            } else {
+                EVChargeBar(story: data.story, accent: accent, ink: theme.ink, height: 5)
+            }
             HStack(alignment: .firstTextBaseline) {
                 Text(data.timeText).font(.evThin(timeSize)).tracking(-timeSize * 0.03).minimumScaleFactor(0.6)
                 Spacer(minLength: 8)
@@ -531,7 +921,14 @@ private struct EVPanelBackground: View {
     @Environment(\.widgetRenderingMode) private var renderingMode
 
     var body: some View {
-        if renderingMode == .fullColor { Color(evHex: design == .garage ? 0x1C1D20 : 0xEDEFF1) }
+        if renderingMode == .fullColor {
+            switch design {
+            case .garage: Color(evHex: 0x1C1D20)
+            case .showroom: Color(evHex: 0xEDEFF1)
+            case .port: Color(evHex: 0x0B0C0F)
+            case .screen: Color(evHex: 0xE6E8EC)
+            }
+        }
     }
 }
 
@@ -628,25 +1025,16 @@ struct EVChargeCardView: View {
         let accent = theme.accent(story)
         ZStack(alignment: .topLeading) {
             EVRoomBackground(design: design, spot: UnitPoint(x: 0.72, y: 0.48))
-            GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height
-                switch design {
-                case .garage:
+            switch design {
+            case .garage:
+                GeometryReader { geo in
+                    let w = geo.size.width, h = geo.size.height
                     EVCarImage(story: story, design: design, size: .card)
                         .frame(width: min(w * 0.48, 178))
                         .position(x: w * 0.74, y: h * 0.4)
-                case .showroom:
-                    EVWallNumber(story: story, size: h * 0.8)
-                        .position(x: w * 0.68, y: h * 0.4)
-                    EVCarImage(story: story, design: design, size: .card)
-                        .frame(width: min(w * 0.41, 154))
-                        .position(x: w * 0.76, y: h * 0.67)
                 }
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14)).foregroundStyle(accent)
-                switch design {
-                case .garage:
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14)).foregroundStyle(accent)
                     EVThinPercent(text: story.socText, size: 48)
                     Spacer(minLength: 0)
                     HStack {
@@ -656,15 +1044,95 @@ struct EVChargeCardView: View {
                     }
                     .font(.evLabel(12))
                     EVChargeBar(story: story, accent: accent, ink: theme.ink).padding(.top, 8)
-                case .showroom:
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(EdgeInsets(top: 13, leading: 18, bottom: 15, trailing: 18))
+            case .showroom:
+                GeometryReader { geo in
+                    let w = geo.size.width, h = geo.size.height
+                    EVWallNumber(story: story, size: h * 0.8)
+                        .position(x: w * 0.68, y: h * 0.4)
+                    EVCarImage(story: story, design: design, size: .card)
+                        .frame(width: min(w * 0.41, 154))
+                        .position(x: w * 0.76, y: h * 0.67)
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14)).foregroundStyle(accent)
                     EVChargeClock(story: story, isStale: isStale, stackedSize: 42)
                     Spacer(minLength: 0)
                     Text(story.facts(isStale: isStale)).font(.evLabel(12))
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(EdgeInsets(top: 13, leading: 18, bottom: 15, trailing: 18))
+            case .port:
+                if story.isTesla {
+                    let hasClock = (story.phase == .planned && story.start != nil) || ((story.phase == .charging || story.phase == .finished) && story.end != nil)
+                    EVChargePortBackdrop(story: story, layout: .card)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14)).foregroundStyle(accent)
+                        if hasClock {
+                            EVChargeClock(story: story, isStale: isStale, stackedSize: 44)
+                        } else {
+                            EVThinPercent(text: story.socText, size: 46)
+                        }
+                        Spacer(minLength: 0)
+                        Text("\(story.socText) % · mål \(story.target) %").font(.evLabel(12))
+                        Text(story.facts(isStale: isStale)).font(.evLabel(12)).opacity(0.72)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(EdgeInsets(top: 13, leading: 18, bottom: 13, trailing: 18))
+                } else {
+                    GeometryReader { geo in
+                        let w = geo.size.width, h = geo.size.height
+                        EVCarImage(story: story, design: design, size: .card)
+                            .frame(width: min(w * 0.48, 178))
+                            .position(x: w * 0.74, y: h * 0.4)
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14)).foregroundStyle(accent)
+                        EVThinPercent(text: story.socText, size: 48)
+                        Spacer(minLength: 0)
+                        HStack {
+                            Text(story.facts(isStale: isStale))
+                            Spacer(minLength: 6)
+                            EVChargeClock(story: story, isStale: isStale)
+                        }
+                        .font(.evLabel(12))
+                        EVChargeBar(story: story, accent: accent, ink: theme.ink).padding(.top, 8)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(EdgeInsets(top: 13, leading: 18, bottom: 15, trailing: 18))
+                }
+            case .screen:
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center, spacing: 10) {
+                        EVCarImage(story: story, design: .screen, size: .card)
+                            .frame(width: 96, height: 54)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(story.sentence(name: name, overdue: overdue)).font(.evLabel(14))
+                            Text(story.facts(isStale: isStale)).font(.evLabel(12)).opacity(0.62)
+                        }
+                        Spacer(minLength: 4)
+                        EVThinPercent(text: story.socText, size: 34)
+                    }
+                    Spacer(minLength: 6)
+                    EVScreenBatteryBar(story: story, height: 26)
+                    HStack {
+                        Text("Mål \(story.target) %").opacity(0.62)
+                        Spacer(minLength: 6)
+                        EVChargeClock(story: story, isStale: isStale)
+                    }
+                    .font(.evLabel(12))
+                    .padding(.top, 8)
+                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(EdgeInsets(top: 12, leading: 16, bottom: 13, trailing: 16))
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
-            .padding(EdgeInsets(top: 13, leading: 18, bottom: 15, trailing: 18))
         }
         .foregroundStyle(theme.ink)
         .frame(height: 146)
