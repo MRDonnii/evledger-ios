@@ -53,6 +53,8 @@ struct EVChargeStory: Codable, Hashable, Sendable {
     var design: EVWidgetDesign = .garage
     /// Der er kun studiebilleder af Tesla
     var isTesla: Bool = false
+    /// Om ladekablet fysisk sidder i bilen (også når den venter på billig strøm eller er færdig/sat på pause)
+    var isPlugged: Bool = false
 
     /// Skal vises på låseskærmen og i Dynamic Island
     var isChargeEvent: Bool { phase == .planned || phase == .charging }
@@ -71,12 +73,10 @@ extension EVChargeStory {
         let planEnd = blocks.last?.end
         let gaps = zip(blocks, blocks.dropFirst()).contains { $1.start.timeIntervalSince($0.end) > 60 }
 
-        // EV Ledger v2 kan angive modellen uden en billedadresse.
-        let isTesla = v.modelKey.lowercased().hasPrefix("tesla_")
-            || v.modelName?.lowercased().hasPrefix("tesla ") == true
-            || v.defaultImageURL?.localizedCaseInsensitiveContains("tesla") == true
+        let isTesla = v.isTeslaVehicle
+        let pluggedNow = v.isEffectivelyPlugged || (own?.isPlugged == true)
         self.init(phase: .idle, soc: v.soc.map { Int($0.rounded()) }, target: v.displayTargetSoc, currency: currency, updatedAt: asOf,
-                  design: EVSharedSettings.widgetDesign, isTesla: isTesla)
+                  design: EVSharedSettings.widgetDesign, isTesla: isTesla, isPlugged: pluggedNow)
 
         switch v.activity(charger: charger) {
         case .driving:

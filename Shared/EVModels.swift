@@ -289,6 +289,94 @@ struct EVSiteState: Codable, Sendable {
     }
 }
 
+struct EVTelemetryDetails: Codable, Sendable, Equatable {
+    let doorFL: Bool?
+    let doorFR: Bool?
+    let doorRL: Bool?
+    let doorRR: Bool?
+    let frunkOpen: Bool?
+    let trunkOpen: Bool?
+    let windowFL: Bool?
+    let windowFR: Bool?
+    let windowRL: Bool?
+    let windowRR: Bool?
+    let chargePortOpen: Bool?
+    let chargePortLatch: String?
+    let carVersion: String?
+    let climateKeeper: String?
+    let frontDefrost: Bool?
+    let rearDefrost: Bool?
+    let tpmsFL: Double?
+    let tpmsFR: Double?
+    let tpmsRL: Double?
+    let tpmsRR: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case doorFL = "door_fl"
+        case doorFR = "door_fr"
+        case doorRL = "door_rl"
+        case doorRR = "door_rr"
+        case frunkOpen = "frunk_open"
+        case trunkOpen = "trunk_open"
+        case windowFL = "window_fl"
+        case windowFR = "window_fr"
+        case windowRL = "window_rl"
+        case windowRR = "window_rr"
+        case chargePortOpen = "charge_port_open"
+        case chargePortLatch = "charge_port_latch"
+        case carVersion = "car_version"
+        case climateKeeper = "climate_keeper"
+        case frontDefrost = "front_defrost"
+        case rearDefrost = "rear_defrost"
+        case tpmsFL = "tpms_fl"
+        case tpmsFR = "tpms_fr"
+        case tpmsRL = "tpms_rl"
+        case tpmsRR = "tpms_rr"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        doorFL = c.decodeLossyBool(forKey: .doorFL)
+        doorFR = c.decodeLossyBool(forKey: .doorFR)
+        doorRL = c.decodeLossyBool(forKey: .doorRL)
+        doorRR = c.decodeLossyBool(forKey: .doorRR)
+        frunkOpen = c.decodeLossyBool(forKey: .frunkOpen)
+        trunkOpen = c.decodeLossyBool(forKey: .trunkOpen)
+        windowFL = c.decodeLossyBool(forKey: .windowFL)
+        windowFR = c.decodeLossyBool(forKey: .windowFR)
+        windowRL = c.decodeLossyBool(forKey: .windowRL)
+        windowRR = c.decodeLossyBool(forKey: .windowRR)
+        chargePortOpen = c.decodeLossyBool(forKey: .chargePortOpen)
+        chargePortLatch = try? c.decodeIfPresent(String.self, forKey: .chargePortLatch)
+        carVersion = try? c.decodeIfPresent(String.self, forKey: .carVersion)
+        climateKeeper = try? c.decodeIfPresent(String.self, forKey: .climateKeeper)
+        frontDefrost = c.decodeLossyBool(forKey: .frontDefrost)
+        rearDefrost = c.decodeLossyBool(forKey: .rearDefrost)
+        tpmsFL = c.decodeLossyDouble(forKey: .tpmsFL)
+        tpmsFR = c.decodeLossyDouble(forKey: .tpmsFR)
+        tpmsRL = c.decodeLossyDouble(forKey: .tpmsRL)
+        tpmsRR = c.decodeLossyDouble(forKey: .tpmsRR)
+    }
+
+    var isLatchEngaged: Bool {
+        (chargePortLatch ?? "").lowercased() == "engaged"
+    }
+
+    var openLabels: [String] {
+        var out: [String] = []
+        if doorFL == true { out.append("Førerdør") }
+        if doorFR == true { out.append("Passagerdør") }
+        if doorRL == true { out.append("Bagdør V") }
+        if doorRR == true { out.append("Bagdør H") }
+        if frunkOpen == true { out.append("Frunk") }
+        if trunkOpen == true { out.append("Bagklap") }
+        if windowFL == true || windowFR == true || windowRL == true || windowRR == true {
+            out.append("Vinduer")
+        }
+        return out
+    }
+}
+
 struct EVTelemetry: Codable, Sendable, Equatable {
     let awake: Bool?
     let locked: Bool?
@@ -310,9 +398,10 @@ struct EVTelemetry: Codable, Sendable, Equatable {
     let timeToFullHours: Double?
     let isHome: Bool?
     let locationName: String?
+    let details: EVTelemetryDetails?
 
     enum CodingKeys: String, CodingKey {
-        case awake, locked
+        case awake, locked, details
         case climateOn = "climate_on"
         case sentryMode = "sentry_mode"
         case defrostOn = "defrost_on"
@@ -354,6 +443,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
         timeToFullHours = c.decodeLossyDouble(forKey: .timeToFullHours)
         isHome = c.decodeLossyBool(forKey: .isHome)
         locationName = try? c.decodeIfPresent(String.self, forKey: .locationName)
+        details = try? c.decodeIfPresent(EVTelemetryDetails.self, forKey: .details)
     }
 
     var isDriving: Bool {
@@ -836,8 +926,13 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         return "\(model) (\(chem)) · \(EVFormat.oneDecimal(capacityKwh)) kWh"
     }
 
+    var isTeslaVehicle: Bool {
+        let hay = "\(modelKey) \(modelName ?? "") \(defaultImageURL ?? "")".lowercased()
+        return hay.contains("tesla") || hay.contains("model_3") || hay.contains("model 3") || hay.contains("model_y") || hay.contains("model y") || hay.contains("model_s") || hay.contains("model s") || hay.contains("model_x") || hay.contains("model x")
+    }
+
     var isEffectivelyPlugged: Bool {
-        plugged || charging
+        plugged || charging || telemetry?.chargePortOpen == true || telemetry?.details?.chargePortOpen == true || telemetry?.details?.isLatchEngaged == true
     }
 
     func activity(charger: EVCharger?) -> EVVehicleActivity {
@@ -848,7 +943,7 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         if charging || (charger?.activeVehicleID == id && charger?.state == "charging") {
             return .charging(kw: liveKw)
         }
-        let pluggedIn = plugged || (charger?.activeVehicleID == id && charger?.isPlugged == true)
+        let pluggedIn = isEffectivelyPlugged || (charger?.activeVehicleID == id && charger?.isPlugged == true)
         if pluggedIn {
             if let soc, soc >= Double(displayTargetSoc) - 0.5 || charger?.status == "target_reached" {
                 return .finished

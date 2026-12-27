@@ -1,8 +1,9 @@
 import SwiftUI
 import Charts
 
-/// Hovedskærm: Live bilstatus, batteriring, bilkommandoer, kontekstbevidst ladestyring,
-/// "Bilen er færdig"-rapport, Lade-assistent og interaktiv 24t/48t elpris-graf.
+/// Hovedskærm i originalt mørkt Tesla-app design:
+/// Bilnavn + horisontalt batteri (% / km), fuldskærms koksgrå Model 3 med live ladestander & grønt kabel når tilsluttet,
+/// kantløs Tesla-ikonrække med 5s 2-trins bekræftelse, Tesla-menurækker, Smart Ladestyring, Gæstemode og Elpris-graf.
 struct OverviewScreen: View {
     let store: EVStore
 
@@ -13,72 +14,88 @@ struct OverviewScreen: View {
     @State private var showMoreControlsSheet = false
     @State private var showGuestSheet = false
     @State private var showUnpluggedControls = false
+    @State private var showBatteryInKm = false
     @State private var selectedPriceSlot: EVPriceSlot?
     @State private var armedKey: String?
+    @State private var armedLabel: String?
     @State private var armedSeconds: Int = 0
     @State private var armedTask: Task<Void, Never>?
+
+    private let showroomTop = Color(red: 0.075, green: 0.078, blue: 0.090)   // #131417
+    private let showroomBase = Color(red: 0.067, green: 0.071, blue: 0.082)  // #111215
+    private let cardSurface = Color(red: 0.125, green: 0.129, blue: 0.149)   // #202126
 
     var body: some View {
         NavigationStack {
             ZStack {
-                EVBackgroundView()
+                showroomBase.ignoresSafeArea()
 
-                ScrollView {
-                    VStack(spacing: 16) {
-                        topStatusBar
-
-                        if let err = store.lastError {
-                            errorBanner(err)
-                        }
-
-                        if store.vehicles.count > 1 || !(store.state?.sortedChargers.isEmpty ?? true) {
-                            vehicleAndGuestBar
-                        }
-
-                        if let guest = store.state?.guest, guest.active {
-                            activeGuestCard(guest: guest)
-                        }
-
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
                         if let vehicle = store.activeVehicle {
                             let charger = store.activeCharger
                             let activity = vehicle.activity(charger: charger)
 
-                            heroVehicleCard(vehicle: vehicle, charger: charger, activity: activity)
+                            // Top: Ægte mørkt Tesla-app showroom med live ladestander når bilen er sat til
+                            teslaShowroomTop(vehicle: vehicle, charger: charger, activity: activity)
 
-                            if vehicle.supportsCommands {
-                                quickCommandsBar(vehicle: vehicle)
+                            VStack(spacing: 14) {
+                                if let err = store.lastError {
+                                    errorBanner(err)
+                                }
+
+                                if let guest = store.state?.guest, guest.active {
+                                    activeGuestCard(guest: guest)
+                                }
+
+                                // Versionsnoter / Softwareversion-kort (1:1 som i Tesla-appen)
+                                if let ver = vehicle.telemetry?.details?.carVersion, !ver.isEmpty {
+                                    softwareVersionCard(version: ver)
+                                }
+
+                                // Originale Tesla-menurækker (Betjening, Klima, Placering, Opladning, Indstil tidsplaner)
+                                teslaMenuSection(vehicle: vehicle, charger: charger)
+
+                                // EV Ledger Smart Ladestyring & ladeblokke
+                                chargingControlSection(vehicle: vehicle, charger: charger)
+
+                                if let report = vehicle.chargeReport {
+                                    finishedChargeReportCard(report: report)
+                                }
+
+                                if let cheapFill = vehicle.cheapFill {
+                                    cheapFillCard(vehicle: vehicle, suggestion: cheapFill)
+                                } else if let advice = vehicle.commuteAdvice, let text = advice.summaryText ?? advice.recommendation, !text.isEmpty {
+                                    commuteAdviceCard(advice: advice, text: text)
+                                }
+
+                                if let prices = store.prices, !prices.slots.isEmpty {
+                                    priceChartCard(prices: prices, vehicle: vehicle)
+                                }
                             }
-
-                            chargingControlSection(vehicle: vehicle, charger: charger)
-
-                            if let report = vehicle.chargeReport {
-                                finishedChargeReportCard(report: report)
-                            }
-
-                            if let cheapFill = vehicle.cheapFill {
-                                cheapFillCard(vehicle: vehicle, suggestion: cheapFill)
-                            } else if let advice = vehicle.commuteAdvice, let text = advice.summaryText ?? advice.recommendation, !text.isEmpty {
-                                commuteAdviceCard(advice: advice, text: text)
-                            }
-
-                            if let prices = store.prices, !prices.slots.isEmpty {
-                                priceChartCard(prices: prices, vehicle: vehicle)
-                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                            .padding(.bottom, 30)
                         } else if store.isLoading {
-                            ProgressView("Henter live bil- og ladedata...")
-                                .padding(.vertical, 60)
+                            VStack(spacing: 14) {
+                                ProgressView()
+                                    .tint(.white)
+                                Text("Henter bil- og ladedata…")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.65))
+                            }
+                            .padding(.vertical, 100)
                         } else {
                             emptyStateCard
+                                .padding(16)
                         }
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
                 }
                 .refreshable {
                     await store.refreshData(full: false)
                 }
             }
+            .preferredColorScheme(.dark)
             .navigationBarHidden(true)
             .sheet(isPresented: $showPlanSheet) {
                 if let v = store.activeVehicle {
@@ -122,59 +139,725 @@ struct OverviewScreen: View {
         }
     }
 
-    // MARK: - Top Status Bar
+    // MARK: - Originalt Tesla-app Showroom Top-område
 
-    private var topStatusBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 9) {
-                Image("AppGlyph")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 30, height: 30)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                VStack(alignment: .leading, spacing: -1) {
-                    Text("EV Ledger")
-                        .font(.subheadline.weight(.bold))
-                    Text("Smart Charge")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(EVColors.emerald)
+    private func teslaShowroomTop(vehicle: EVVehicle, charger: EVCharger?, activity: EVVehicleActivity) -> some View {
+        let guestOnCharger = store.state?.guest?.active == true && store.state?.guest?.chargerID == charger?.id
+        let isPlugged = vehicle.isEffectivelyPlugged || (!guestOnCharger && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+        let liveKw = guestOnCharger
+            ? (vehicle.telemetry?.chargerPowerKw ?? 0)
+            : max(vehicle.telemetry?.chargerPowerKw ?? 0, (charger?.powerW ?? 0) / 1000.0)
+        let isCharging = vehicle.charging || (!guestOnCharger && charger?.state == "charging") || liveKw > 0.35
+        let openItems = vehicle.telemetry?.details?.openLabels ?? []
+
+        return VStack(spacing: 0) {
+            // Top Header: Bilnavn + chevron, horisontalt batteri + %, rolig statuslinje, samt pris & Gæst øverst til højre
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    if store.vehicles.count > 1 {
+                        Menu {
+                            ForEach(store.vehicles) { item in
+                                Button {
+                                    store.selectVehicle(item.id)
+                                } label: {
+                                    HStack {
+                                        Text(item.name)
+                                        if let s = item.soc {
+                                            Text("\(Int(s.rounded()))%")
+                                        }
+                                        if item.id == vehicle.id {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            vehicleTitleLabel(name: vehicle.name)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        vehicleTitleLabel(name: vehicle.name)
+                    }
+
+                    // Horisontalt Tesla-batteri + % / km (tryk skifter mellem % og km ligesom i Tesla-appen)
+                    HStack(spacing: 9) {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                showBatteryInKm.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                TeslaBatteryGlyph(
+                                    soc: vehicle.displaySoc,
+                                    isCharging: isCharging
+                                )
+                                Text(batteryValueText(vehicle: vehicle))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isCharging ? EVColors.emerald : Color.white.opacity(0.62))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if vehicle.displayTargetSoc < 100 {
+                            Button {
+                                showChargeLimitSheet = true
+                            } label: {
+                                Text("· Mål \(vehicle.displayTargetSoc)%")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.white.opacity(0.42))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    // Rolig Tesla-statuslinje
+                    Text(teslaStatusSubtitle(vehicle: vehicle, charger: charger, isPlugged: isPlugged, isCharging: isCharging, liveKw: liveKw, activity: activity))
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(isCharging ? EVColors.emerald.opacity(0.92) : Color.white.opacity(0.54))
+                        .lineLimit(1)
+
+                    // Live badges ved aktivt klima, Sentry eller åbne døre/klapper
+                    if !openItems.isEmpty || vehicle.telemetry?.climateOn == true || vehicle.telemetry?.sentryMode == true {
+                        HStack(spacing: 6) {
+                            if !openItems.isEmpty {
+                                statusMicroChip(
+                                    icon: "exclamationmark.triangle.fill",
+                                    text: "\(openItems.joined(separator: " · ")) åben",
+                                    tint: EVColors.amber
+                                )
+                            }
+                            if vehicle.telemetry?.climateOn == true {
+                                let inside = vehicle.telemetry?.insideTempC.map { "\(Int($0.rounded()))°" } ?? ""
+                                let target = vehicle.telemetry?.driverTempC.map { "\(Int($0.rounded()))°" } ?? ""
+                                statusMicroChip(
+                                    icon: vehicle.telemetry?.defrostOn == true ? "flame.fill" : "fan.fill",
+                                    text: inside.isEmpty ? "Klima tændt" : "Klima \(inside) → \(target)",
+                                    tint: vehicle.telemetry?.defrostOn == true ? EVColors.amber : EVColors.cyan
+                                )
+                            }
+                            if vehicle.telemetry?.sentryMode == true {
+                                statusMicroChip(icon: "record.circle", text: "Sentry", tint: EVColors.danger)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                // Øverste højre hjørne: kompakt elpris + Gæst-knap
+                VStack(alignment: .trailing, spacing: 7) {
+                    HStack(spacing: 7) {
+                        if let priceNow = store.state?.priceNow {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(store.connection.activeKind != nil ? EVColors.emerald : EVColors.amber)
+                                    .frame(width: 6, height: 6)
+                                Text(EVFormat.shortPrice(priceNow))
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Color.white.opacity(0.82))
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.07), in: Capsule())
+                        }
+
+                        if !(store.state?.sortedChargers.isEmpty ?? true) {
+                            let guestActive = store.state?.guest?.active == true
+                            Button {
+                                if !guestActive { showGuestSheet = true }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "person.2.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Gæst")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 6)
+                                .foregroundStyle(guestActive ? EVColors.emerald : Color.white.opacity(0.85))
+                                .background(
+                                    guestActive ? EVColors.emerald.opacity(0.2) : Color.white.opacity(0.08),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(
+                                        guestActive ? EVColors.emerald.opacity(0.55) : Color.white.opacity(0.1),
+                                        lineWidth: 1
+                                    )
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+
+            // Fuldskærms koksgrå Model 3 på mørkt showroom-gulv — skifter LIVE til 3D-ladestander + grønt kabel når bilen er sat til!
+            ZStack {
+                EllipticalGradient(
+                    colors: [
+                        Color(red: 0.16, green: 0.175, blue: 0.205).opacity(0.75),
+                        showroomBase.opacity(0.0)
+                    ],
+                    center: UnitPoint(x: 0.50, y: 0.56),
+                    startRadiusFraction: 0.02,
+                    endRadiusFraction: 0.54
+                )
+                .frame(height: 238)
+
+                if vehicle.isTeslaVehicle {
+                    Image(isPlugged ? "tesla_hero_plugged" : "tesla_hero_unplugged")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.0),
+                                    .init(color: .black, location: 0.07),
+                                    .init(color: .black, location: 0.91),
+                                    .init(color: .clear, location: 1.0),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .animation(.easeInOut(duration: 0.3), value: isPlugged)
+                } else if let img = store.vehicleImages[vehicle.id] {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 185)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 14)
+                } else {
+                    Image(systemName: "car.side.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: 86)
+                        .foregroundStyle(Color.white.opacity(0.5))
+                        .padding(.vertical, 48)
+                }
+            }
+            .padding(.top, 2)
+
+            // Bekræftelses-banner hvis brugeren har trykket 1. gang på en bilkommando (5s nedtælling)
+            if armedKey != nil, armedKey != "guest_stop", let lbl = armedLabel, armedSeconds > 0 {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap.fill")
+                        .font(.caption.weight(.bold))
+                    Text("Tryk igen for at bekræfte: \(lbl)")
+                        .font(.caption.weight(.semibold))
+                    Spacer()
+                    Text("\(armedSeconds)s")
+                        .font(.caption.weight(.heavy))
+                        .monospacedDigit()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(EVColors.amber, in: Capsule())
+                }
+                .foregroundStyle(EVColors.amber)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(EVColors.amber.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(EVColors.amber.opacity(0.45), lineWidth: 1))
+                .padding(.horizontal, 20)
+                .padding(.bottom, 6)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            // Kantløs, svævende Tesla-ikonrække direkte under bilen (Lås · Klima · Ladeport · Frunk · Bagklap · Mere)
+            if vehicle.supportsCommands {
+                teslaFloatingIconRow(vehicle: vehicle, isPlugged: isPlugged, isCharging: isCharging)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
+            }
+        }
+        .background(
+            LinearGradient(
+                colors: [showroomTop, showroomBase],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
+
+    private func vehicleTitleLabel(name: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Text(name)
+                .font(.system(size: 28, weight: .bold))
+                .tracking(-0.4)
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.45))
+        }
+    }
+
+    private func batteryValueText(vehicle: EVVehicle) -> String {
+        if showBatteryInKm, let km = vehicle.rangeKm, km > 0 {
+            return "\(Int(km.rounded())) km"
+        }
+        return "\(vehicle.displaySoc)%"
+    }
+
+    private func teslaStatusSubtitle(
+        vehicle: EVVehicle,
+        charger: EVCharger?,
+        isPlugged: Bool,
+        isCharging: Bool,
+        liveKw: Double,
+        activity: EVVehicleActivity
+    ) -> String {
+        var parts: [String] = []
+        if isCharging {
+            parts.append(liveKw >= 0.2 ? "Lader · \(EVFormat.kw(liveKw))" : "Lader nu")
+            if let endStr = charger?.estimatedFinishAt, let end = EVJSON.parseDate(endStr) {
+                parts.append("Klar kl. \(EVFormat.time(end))")
+            }
+        } else if isPlugged {
+            if vehicle.displaySoc >= max(1, vehicle.displayTargetSoc - 1) || charger?.status == "target_reached" {
+                parts.append("Tilsluttet · Færdigladet")
+            } else if let next = EVJSON.parseDate(vehicle.nextStart), !vehicle.blocks.isEmpty {
+                parts.append("Tilsluttet · Starter kl. \(EVFormat.time(next))")
+            } else {
+                parts.append("Tilsluttet lader")
+            }
+        } else {
+            switch activity {
+            case .driving(let kmh):
+                if let kmh, kmh >= 2 {
+                    parts.append("Kører · \(Int(kmh.rounded())) km/t")
+                } else {
+                    parts.append("Ude at køre")
+                }
+            case .parkedAway(let loc):
+                parts.append(loc?.isEmpty == false ? "Parkeret · \(loc!)" : "Parkeret ude")
+            default:
+                if vehicle.telemetry?.awake == false {
+                    parts.append("I dvale")
+                } else {
+                    parts.append("Parkeret")
+                }
+            }
+        }
+
+        if vehicle.telemetry?.awake == false && !parts.contains("I dvale") && !isCharging {
+            parts.append("I dvale")
+        } else if let updated = EVJSON.parseDate(vehicle.lastApiSync ?? store.state?.updatedAt), parts.count == 1 {
+            parts.append("kl. \(EVFormat.time(updated))")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func statusMicroChip(icon: String, text: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .bold))
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(tint.opacity(0.16), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.38), lineWidth: 0.8))
+    }
+
+    // MARK: - Kantløs Tesla-app ikonrække (med 2-trins 5s bekræftelse)
+
+    private func armOrRun(key: String, label: String, action: @escaping () -> Void) {
+        if armedKey == key {
+            armedTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.18)) {
+                armedKey = nil
+                armedLabel = nil
+                armedSeconds = 0
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            action()
+            return
+        }
+        armedTask?.cancel()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            armedKey = key
+            armedLabel = label
+            armedSeconds = 5
+        }
+        armedTask = Task { @MainActor in
+            for sec in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedKey == key else { return }
+                if sec == 0 {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        armedKey = nil
+                        armedLabel = nil
+                        armedSeconds = 0
+                    }
+                } else {
+                    armedSeconds = sec
+                }
+            }
+        }
+    }
+
+    private func teslaFloatingIconRow(vehicle: EVVehicle, isPlugged: Bool, isCharging: Bool) -> some View {
+        let locked = vehicle.telemetry?.locked ?? true
+        let climateOn = vehicle.telemetry?.climateOn ?? false
+        let defrostOn = vehicle.telemetry?.defrostOn ?? false
+        let frunkOpen = vehicle.telemetry?.details?.frunkOpen == true
+        let trunkOpen = vehicle.telemetry?.details?.trunkOpen == true
+        let portOpen = vehicle.telemetry?.chargePortOpen == true || vehicle.telemetry?.details?.chargePortOpen == true || isPlugged
+
+        return HStack(spacing: 0) {
+            // 1. Lås / Lås op
+            teslaIconButton(
+                key: "lock",
+                active: !locked,
+                activeColor: EVColors.amber,
+                accessibility: locked ? "Lås bilen op" : "Lås bilen"
+            ) {
+                Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                    .font(.system(size: 20, weight: .medium))
+            } action: {
+                armOrRun(key: "lock", label: locked ? "Lås bilen op" : "Lås bilen") {
+                    Task {
+                        if locked {
+                            await store.sendVehicleCommand(
+                                "unlock",
+                                for: vehicle,
+                                sensitiveReason: "Lås \(vehicle.name) op",
+                                successLabel: "\(vehicle.name) låst op"
+                            )
+                        } else {
+                            await store.sendVehicleCommand(
+                                "lock",
+                                for: vehicle,
+                                successLabel: "\(vehicle.name) låst"
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer()
-
-            if let priceNow = store.state?.priceNow {
-                Text(EVFormat.price(priceNow, currency: store.state?.currency ?? "DKK"))
-                    .font(.caption.weight(.semibold))
-                    .monospacedDigit()
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.08), in: Capsule())
+            // 2. Klima
+            teslaIconButton(
+                key: "climate",
+                active: climateOn,
+                activeColor: defrostOn ? EVColors.amber : EVColors.cyan,
+                accessibility: climateOn ? "Sluk klima" : "Start klima"
+            ) {
+                Image(systemName: defrostOn ? "flame.fill" : "fan.fill")
+                    .font(.system(size: 20, weight: .medium))
+            } action: {
+                armOrRun(key: "climate", label: climateOn ? "Sluk klima" : "Start klima") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            climateOn ? "climate_off" : "climate_on",
+                            for: vehicle,
+                            successLabel: climateOn ? "Klima slukket" : "Klima startet"
+                        )
+                    }
+                }
             }
 
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(store.connection.activeKind != nil ? EVColors.emerald : EVColors.amber)
-                    .frame(width: 7, height: 7)
-                Text(connectionLabel)
-                    .font(.caption2.weight(.semibold))
-                    .monospacedDigit()
+            // 3. Ladeport (Lyn-ikon som i Tesla-appen — grøn når sat i lader)
+            teslaIconButton(
+                key: "port",
+                active: portOpen || isCharging,
+                activeColor: EVColors.emerald,
+                accessibility: "Ladeport"
+            ) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 20, weight: .medium))
+            } action: {
+                armOrRun(key: "port", label: portOpen && !isPlugged ? "Luk ladeport" : "Åbn/frigør ladeport") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            portOpen && !isPlugged ? "close_charge_port" : "open_charge_port",
+                            for: vehicle,
+                            successLabel: portOpen && !isPlugged ? "Ladeport lukket" : "Ladeport åbnet"
+                        )
+                    }
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.08), in: Capsule())
+
+            // 4. Frunk (Originalt Tesla Frunk-omrids med åben hjelm)
+            teslaIconButton(
+                key: "frunk",
+                active: frunkOpen,
+                activeColor: EVColors.amber,
+                accessibility: "Åbn frunk"
+            ) {
+                TeslaFrunkGlyph()
+                    .stroke(style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round))
+                    .frame(width: 25, height: 22)
+            } action: {
+                armOrRun(key: "frunk", label: "Åbn frunk") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            "open_frunk",
+                            for: vehicle,
+                            sensitiveReason: "Åbn frunk på \(vehicle.name)",
+                            successLabel: "Frunk åbnet"
+                        )
+                    }
+                }
+            }
+
+            // 5. Bagklap (Originalt Tesla Bagklap-omrids med åben klap)
+            teslaIconButton(
+                key: "trunk",
+                active: trunkOpen,
+                activeColor: EVColors.amber,
+                accessibility: "Bagklap"
+            ) {
+                TeslaTrunkGlyph()
+                    .stroke(style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round))
+                    .frame(width: 25, height: 22)
+            } action: {
+                armOrRun(key: "trunk", label: trunkOpen ? "Luk bagklap" : "Åbn bagklap") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            "open_trunk",
+                            for: vehicle,
+                            successLabel: "Bagklap aktiveret"
+                        )
+                    }
+                }
+            }
+
+            // 6. Mere (åbner alle øvrige Tesla-kontroller)
+            teslaIconButton(
+                key: "more",
+                active: showMoreControlsSheet,
+                activeColor: .white,
+                accessibility: "Flere bilkontroller"
+            ) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .semibold))
+            } action: {
+                showMoreControlsSheet = true
+            }
         }
+        .disabled(store.isBusyCommand)
     }
 
-    private var connectionLabel: String {
-        if let kind = store.connection.activeKind {
-            if let ms = store.connection.latencyMs {
-                return "\(kind.rawValue) \(ms) ms"
+    private func teslaIconButton<Glyph: View>(
+        key: String,
+        active: Bool,
+        activeColor: Color,
+        accessibility: String,
+        @ViewBuilder glyph: () -> Glyph,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isArmed = armedKey == key
+        let fg: Color = isArmed
+            ? EVColors.amber
+            : (active ? activeColor : Color(white: 0.58))
+
+        return Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    if isArmed {
+                        Circle()
+                            .fill(EVColors.amber.opacity(0.18))
+                            .frame(width: 46, height: 46)
+                        Circle()
+                            .strokeBorder(EVColors.amber, lineWidth: 1.8)
+                            .frame(width: 46, height: 46)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(EVColors.amber)
+                    } else {
+                        if active {
+                            Circle()
+                                .fill(activeColor.opacity(0.14))
+                                .frame(width: 46, height: 46)
+                        }
+                        glyph()
+                            .foregroundStyle(fg)
+                    }
+                }
+                .frame(width: 50, height: 48)
+
+                if isArmed && armedSeconds > 0 {
+                    Text("\(armedSeconds)s")
+                        .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1.5)
+                        .background(EVColors.amber, in: Capsule())
+                        .offset(x: 3, y: -2)
+                }
             }
-            return kind.rawValue
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        return "Forbinder"
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 14))
+        .accessibilityLabel(accessibility)
     }
+
+    // MARK: - Versionsnoter & Originale Tesla-menurækker
+
+    private func softwareVersionCard(version: String) -> some View {
+        Button {
+            showMoreControlsSheet = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(Color(white: 0.62))
+                    .frame(width: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Versionsnoter")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(version)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color(white: 0.56))
+                        .monospacedDigit()
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(white: 0.38))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func teslaMenuSection(vehicle: EVVehicle, charger: EVCharger?) -> some View {
+        let locked = vehicle.telemetry?.locked ?? true
+        let sentry = vehicle.telemetry?.sentryMode == true
+        let inside = vehicle.telemetry?.insideTempC.map { "Kabine \(Int($0.rounded()))°" }
+        let outside = vehicle.telemetry?.outsideTempC.map { "Ude \(Int($0.rounded()))°" }
+        let climateSub = [
+            vehicle.telemetry?.climateOn == true ? "Tændt" : nil,
+            inside,
+            outside,
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        let locParts: [String] = [
+            vehicle.telemetry?.locationName ?? (vehicle.telemetry?.isHome == true ? "Hjemme" : nil),
+            vehicle.telemetry?.odometerKm.flatMap { $0 > 0 ? EVFormat.km($0) : nil },
+        ].compactMap { $0 }
+
+        let currentMode = EVChargeMode(rawValue: vehicle.chargeMode) ?? .smart
+        let isPlugged = vehicle.isEffectivelyPlugged || (charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+        let chargeSub = isPlugged
+            ? "Tilsluttet · \(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
+            : "\(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
+
+        let scheduleSub = vehicle.oneTimeActive
+            ? "Engangstur aktiv · Mål \(Int((vehicle.oneTimeTargetSoc ?? 100).rounded()))%"
+            : "Klar senest kl. \(vehicle.readyBy)\(vehicle.weekPlanEnabled ? " · Ugeplan" : "")"
+
+        return VStack(spacing: 2) {
+            teslaMenuRow(
+                icon: "car.fill",
+                title: "Betjening",
+                subtitle: "\(locked ? "Låst" : "Ulåst")\(sentry ? " · Sentry aktiv" : "")"
+            ) {
+                showMoreControlsSheet = true
+            }
+
+            teslaMenuRow(
+                icon: "fan.fill",
+                title: "Klima",
+                subtitle: climateSub.isEmpty ? nil : climateSub,
+                iconTint: vehicle.telemetry?.climateOn == true ? EVColors.cyan : nil
+            ) {
+                showClimateTempSheet = true
+            }
+
+            teslaMenuRow(
+                icon: "location.north.fill",
+                title: "Placering",
+                subtitle: locParts.isEmpty ? "Se kort og ladestandere" : locParts.joined(separator: " · ")
+            ) {
+                store.selectedTab = .map
+            }
+
+            teslaMenuRow(
+                icon: "bolt.fill",
+                title: "Opladning",
+                subtitle: chargeSub,
+                iconTint: isPlugged ? EVColors.emerald : nil
+            ) {
+                showChargeLimitSheet = true
+            }
+
+            teslaMenuRow(
+                icon: "alarm.fill",
+                title: "Indstil tidsplaner",
+                subtitle: scheduleSub
+            ) {
+                showPlanSheet = true
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func teslaMenuRow(
+        icon: String,
+        title: String,
+        subtitle: String?,
+        iconTint: Color? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(iconTint ?? Color(white: 0.56))
+                    .frame(width: 26)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 13, weight: .regular))
+                            .foregroundStyle(Color(white: 0.54))
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color(white: 0.36))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
+    }
+
+    // MARK: - Fejl- og Gæstebannere
 
     private func errorBanner(_ message: String) -> some View {
         HStack(spacing: 10) {
@@ -182,77 +865,20 @@ struct OverviewScreen: View {
                 .foregroundStyle(EVColors.amber)
             Text(message)
                 .font(.footnote)
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Prøv igen") {
                 Task { await store.connectAndRefresh(full: false) }
             }
             .font(.footnote.weight(.semibold))
+            .foregroundStyle(EVColors.amber)
         }
         .padding(14)
-        .evCard(cornerRadius: 16, accent: EVColors.amber)
-    }
-
-    private var vehicleAndGuestBar: some View {
-        let guestActive = store.state?.guest?.active == true
-        return HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(store.vehicles) { v in
-                        let selected = v.id == store.activeVehicle?.id
-                        Button {
-                            store.selectVehicle(v.id)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "car.side.fill")
-                                    .font(.caption)
-                                Text(v.name)
-                                    .font(.subheadline.weight(.semibold))
-                                if let soc = v.soc {
-                                    Text("\(Int(soc.rounded()))%")
-                                        .font(.caption.weight(.bold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(selected ? .white.opacity(0.9) : EVColors.emerald)
-                                }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .foregroundStyle(selected ? .white : .primary)
-                            .background(
-                                selected ? AnyShapeStyle(EVColors.emerald) : AnyShapeStyle(Color.primary.opacity(0.07)),
-                                in: Capsule()
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            if !(store.state?.sortedChargers.isEmpty ?? true) {
-                Button {
-                    if !guestActive {
-                        showGuestSheet = true
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "person.2.fill")
-                            .font(.caption)
-                        Text(guestActive ? "Gæst aktiv" : "Gæst")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(guestActive ? EVColors.emerald : .primary)
-                    .background(
-                        guestActive ? EVColors.emerald.opacity(0.18) : Color.primary.opacity(0.07),
-                        in: Capsule()
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(guestActive ? EVColors.emerald.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-        }
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(EVColors.amber.opacity(0.45), lineWidth: 1)
+        )
     }
 
     private func activeGuestCard(guest: EVGuestChargeState) -> some View {
@@ -275,13 +901,14 @@ struct OverviewScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(titleName)
                         .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
                     Text("\(guest.chargerName ?? "Ladeboks") · \(guest.amps ?? 16) A")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(white: 0.6))
                 }
                 Spacer()
                 Button {
-                    armOrRun(key: "guest_stop") {
+                    armOrRun(key: "guest_stop", label: "Stop gæsteladning") {
                         Task { await store.stopGuestCharge() }
                     }
                 } label: {
@@ -308,11 +935,7 @@ struct OverviewScreen: View {
 
             HStack(spacing: 8) {
                 guestMetric(label: "Effekt", value: EVFormat.kw(guest.powerKw), tint: EVColors.emerald)
-                guestMetric(
-                    label: "Leveret",
-                    value: EVFormat.kwh(guest.kwhDelivered),
-                    tint: .primary
-                )
+                guestMetric(label: "Leveret", value: EVFormat.kwh(guest.kwhDelivered), tint: .white)
                 guestMetric(label: "Beløb", value: EVFormat.money(guest.costAccrued, currency: currency), tint: EVColors.cyan)
             }
 
@@ -323,14 +946,18 @@ struct OverviewScreen: View {
             }
         }
         .padding(14)
-        .evCard(cornerRadius: 20, accent: EVColors.emerald)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(EVColors.emerald.opacity(0.45), lineWidth: 1)
+        )
     }
 
     private func guestMetric(label: String, value: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(white: 0.56))
             Text(value)
                 .font(.subheadline.weight(.bold))
                 .monospacedDigit()
@@ -341,328 +968,10 @@ struct OverviewScreen: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    // MARK: - Hero Bilkort
-
-    private func heroVehicleCard(vehicle: EVVehicle, charger: EVCharger?, activity: EVVehicleActivity) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // Top: Navn + status-pill + batteriring
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(vehicle.name)
-                            .font(.title2.weight(.bold))
-                            .lineLimit(1)
-                        statusPill(activity: activity)
-                    }
-                    Text(vehicle.subtitleText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-
-                    if let updated = EVJSON.parseDate(vehicle.lastApiSync ?? store.state?.updatedAt) {
-                        Text("Sidst opdateret \(EVFormat.time(updated))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary.opacity(0.85))
-                    }
-                }
-                Spacer(minLength: 4)
-
-                EVBatteryRing(
-                    soc: vehicle.displaySoc,
-                    targetSoc: vehicle.displayTargetSoc,
-                    rangeKm: vehicle.rangeKm,
-                    isCharging: vehicle.charging || charger?.state == "charging",
-                    size: 92,
-                    lineWidth: 7.5
-                )
-            }
-
-            // Bilbillede med subtil glød efter aktivitet
-            ZStack {
-                Ellipse()
-                    .fill(activity.tint.opacity(0.22))
-                    .frame(height: 32)
-                    .blur(radius: 22)
-                    .offset(y: 44)
-
-                if let img = store.vehicleImages[vehicle.id] {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 148)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                } else {
-                    Image(systemName: "car.side.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(height: 82)
-                        .foregroundStyle(LinearGradient(colors: [activity.tint, .secondary], startPoint: .leading, endPoint: .trailing))
-                        .padding(.vertical, 20)
-                }
-            }
-            .frame(maxWidth: .infinity)
-
-            // Nøgletal
-            VStack(spacing: 10) {
-                if let odo = vehicle.telemetry?.odometerKm, odo > 0 {
-                    metricRow(label: "Kilometerstand", value: EVFormat.km(odo))
-                }
-                if vehicle.isEffectivelyPlugged || (charger?.powerW ?? 0) > 10 {
-                    let kw = max(vehicle.telemetry?.chargerPowerKw ?? 0, (charger?.powerW ?? 0) / 1000.0)
-                    metricRow(label: "Ladeeffekt", value: EVFormat.kw(kw), accent: kw > 0.2 ? EVColors.emerald : nil)
-                }
-                if let nextStart = EVJSON.parseDate(vehicle.nextStart), !vehicle.blocks.isEmpty {
-                    let endTxt = EVJSON.parseDate(vehicle.nextEnd).map { "–\(EVFormat.time($0))" } ?? ""
-                    metricRow(
-                        label: vehicle.isEffectivelyPlugged ? "Næste ladeblok" : "Hvis sat til nu",
-                        value: "\(EVFormat.time(nextStart))\(endTxt)",
-                        accent: EVColors.cyan
-                    )
-                }
-                metricRow(label: "Klar senest", value: vehicle.readyBy)
-                if let inside = vehicle.telemetry?.insideTempC, let outside = vehicle.telemetry?.outsideTempC {
-                    metricRow(label: "Temperatur", value: "Kabine \(Int(inside.rounded()))° · Ude \(Int(outside.rounded()))°")
-                }
-                if let explain = charger?.statusExplain, !explain.isEmpty, vehicle.isEffectivelyPlugged {
-                    Text(explain)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
-                }
-            }
-        }
-        .padding(18)
-        .evCard(cornerRadius: 24, accent: vehicle.charging ? EVColors.emerald : nil)
-    }
-
-    private func statusPill(activity: EVVehicleActivity) -> some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(activity.tint)
-                .frame(width: 7, height: 7)
-            Text(activity.shortLabel)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(activity.tint)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(activity.tint.opacity(0.15), in: Capsule())
-        .overlay(Capsule().strokeBorder(activity.tint.opacity(0.35), lineWidth: 1))
-    }
-
-    private func metricRow(label: String, value: String, accent: Color? = nil) -> some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(label)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text(value)
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(accent ?? .primary)
-            }
-            Divider().opacity(0.35)
-        }
-    }
-
-    // MARK: - Original Tesla-app kommandolinje (Lås · Klima · Ladeport · Frunk · Bagklap · Mere) med 2-trins 5s bekræftelse
-
-    private func armOrRun(key: String, action: @escaping () -> Void) {
-        if armedKey == key {
-            armedTask?.cancel()
-            armedKey = nil
-            armedSeconds = 0
-            action()
-            return
-        }
-        armedTask?.cancel()
-        armedKey = key
-        armedSeconds = 5
-        armedTask = Task { @MainActor in
-            for sec in stride(from: 4, through: 0, by: -1) {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, armedKey == key else { return }
-                if sec == 0 {
-                    armedKey = nil
-                    armedSeconds = 0
-                } else {
-                    armedSeconds = sec
-                }
-            }
-        }
-    }
-
-    private func quickCommandsBar(vehicle: EVVehicle) -> some View {
-        let locked = vehicle.telemetry?.locked ?? true
-        let climateOn = vehicle.telemetry?.climateOn ?? false
-        let defrostOn = vehicle.telemetry?.defrostOn ?? false
-
-        return HStack(spacing: 4) {
-            commandCircle(
-                key: "lock",
-                symbol: locked ? "lock.fill" : "lock.open.fill",
-                label: locked ? "Låst" : "Ulåst",
-                active: !locked,
-                tint: locked ? EVColors.emerald : EVColors.amber
-            ) {
-                armOrRun(key: "lock") {
-                    Task {
-                        if locked {
-                            await store.sendVehicleCommand(
-                                "unlock",
-                                for: vehicle,
-                                sensitiveReason: "Lås \(vehicle.name) op",
-                                successLabel: "\(vehicle.name) låst op"
-                            )
-                        } else {
-                            await store.sendVehicleCommand(
-                                "lock",
-                                for: vehicle,
-                                successLabel: "\(vehicle.name) låst"
-                            )
-                        }
-                    }
-                }
-            }
-
-            commandCircle(
-                key: "climate",
-                symbol: defrostOn ? "flame.fill" : "fan.fill",
-                label: climateOn ? "Klima" : "Klima",
-                active: climateOn,
-                tint: defrostOn ? EVColors.amber : EVColors.cyan
-            ) {
-                armOrRun(key: "climate") {
-                    Task {
-                        await store.sendVehicleCommand(
-                            climateOn ? "climate_off" : "climate_on",
-                            for: vehicle,
-                            successLabel: climateOn ? "Klima slukket" : "Klima startet"
-                        )
-                    }
-                }
-            }
-
-            commandCircle(
-                key: "port",
-                symbol: "bolt.car.fill",
-                label: "Ladeport",
-                active: vehicle.isEffectivelyPlugged,
-                tint: EVColors.emerald
-            ) {
-                armOrRun(key: "port") {
-                    Task {
-                        await store.sendVehicleCommand(
-                            "open_charge_port",
-                            for: vehicle,
-                            successLabel: "Ladeport åbnet"
-                        )
-                    }
-                }
-            }
-
-            commandCircle(
-                key: "frunk",
-                symbol: "car.side.fill",
-                label: "Frunk",
-                active: false,
-                tint: EVColors.amber
-            ) {
-                armOrRun(key: "frunk") {
-                    Task {
-                        await store.sendVehicleCommand(
-                            "open_frunk",
-                            for: vehicle,
-                            sensitiveReason: "Åbn frunk på \(vehicle.name)",
-                            successLabel: "Frunk åbnet"
-                        )
-                    }
-                }
-            }
-
-            commandCircle(
-                key: "trunk",
-                symbol: "car.rear.fill",
-                label: "Bagklap",
-                active: false,
-                tint: EVColors.amber
-            ) {
-                armOrRun(key: "trunk") {
-                    Task {
-                        await store.sendVehicleCommand(
-                            "open_trunk",
-                            for: vehicle,
-                            successLabel: "Bagagerum aktiveret"
-                        )
-                    }
-                }
-            }
-
-            commandCircle(
-                key: "more",
-                symbol: "ellipsis",
-                label: "Mere",
-                active: showMoreControlsSheet,
-                tint: EVColors.cyan
-            ) {
-                showMoreControlsSheet = true
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 8)
-        .evCard(cornerRadius: 24)
-        .disabled(store.isBusyCommand)
-    }
-
-    private func commandCircle(key: String, symbol: String, label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        let isArmed = armedKey == key
-        return Button(action: action) {
-            VStack(spacing: 3) {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: isArmed ? "checkmark" : symbol)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(isArmed ? EVColors.amber : (active ? tint : .primary.opacity(0.84)))
-                        .frame(width: 42, height: 42)
-                        .background(
-                            isArmed ? EVColors.amber.opacity(0.2) : (active ? tint.opacity(0.18) : Color.primary.opacity(0.06)),
-                            in: Circle()
-                        )
-                        .overlay(
-                            Circle().strokeBorder(
-                                isArmed ? EVColors.amber : (active ? tint.opacity(0.6) : Color.clear),
-                                lineWidth: isArmed ? 1.8 : 1.2
-                            )
-                        )
-
-                    if isArmed && armedSeconds > 0 {
-                        Text("\(armedSeconds)s")
-                            .font(.system(size: 9, weight: .heavy, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(EVColors.amber, in: Capsule())
-                            .offset(x: 4, y: -3)
-                    }
-                }
-                Text(isArmed ? "Bekræft" : label)
-                    .font(.system(size: 10, weight: isArmed ? .bold : .medium))
-                    .foregroundStyle(isArmed ? EVColors.amber : (active ? tint : .secondary))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-            }
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
-    }
-
-    // MARK: - Kontekstbevidst ladestyring (skjuler støj når bilen ikke er tilsluttet)
+    // MARK: - Kontekstbevidst EV Ledger Smart Ladestyring
 
     private func chargingControlSection(vehicle: EVVehicle, charger: EVCharger?) -> some View {
         let isPlugged = vehicle.isEffectivelyPlugged || (charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
@@ -673,15 +982,16 @@ struct OverviewScreen: View {
                 HStack(spacing: 12) {
                     Image(systemName: "powerplug")
                         .font(.title3)
-                        .foregroundStyle(EVColors.muted)
+                        .foregroundStyle(Color(white: 0.6))
                         .frame(width: 40, height: 40)
-                        .background(Color.primary.opacity(0.06), in: Circle())
+                        .background(Color.white.opacity(0.06), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Ikke tilsluttet lader")
+                        Text("Smart Ladestyring · Klar til kabel")
                             .font(.subheadline.weight(.semibold))
-                        Text("Aktiv tilstand når den sættes til: \(currentMode.title) · Mål \(vehicle.displayTargetSoc) % kl. \(vehicle.readyBy)")
+                            .foregroundStyle(.white)
+                        Text("\(currentMode.title) · Mål \(vehicle.displayTargetSoc)% kl. \(vehicle.readyBy)")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color(white: 0.56))
                     }
                     Spacer()
                 }
@@ -695,6 +1005,7 @@ struct OverviewScreen: View {
                             .frame(maxWidth: .infinity, minHeight: 40)
                     }
                     .buttonStyle(.bordered)
+                    .tint(.white)
 
                     Button {
                         showOneTimeSheet = true
@@ -704,6 +1015,7 @@ struct OverviewScreen: View {
                             .frame(maxWidth: .infinity, minHeight: 40)
                     }
                     .buttonStyle(.bordered)
+                    .tint(.white)
                 }
 
                 DisclosureGroup("Skift standard-tilstand (\(currentMode.shortTitle))", isExpanded: $showUnpluggedControls) {
@@ -711,16 +1023,22 @@ struct OverviewScreen: View {
                         .padding(.top, 10)
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(white: 0.6))
             } else {
                 HStack {
-                    Text("Ladestyring")
+                    Text("Smart Ladestyring")
                         .font(.headline)
+                        .foregroundStyle(.white)
                     Spacer()
                     if let cost = vehicle.plannedCost, vehicle.plannedKwh > 0 {
                         Text("Est. \(EVFormat.money(cost, currency: store.state?.currency ?? "DKK")) · \(EVFormat.kwh(vehicle.plannedKwh))")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(EVColors.emerald)
+                    } else if let explain = charger?.statusExplain, !explain.isEmpty {
+                        Text(explain)
+                            .font(.caption)
+                            .foregroundStyle(Color(white: 0.56))
+                            .lineLimit(1)
                     }
                 }
 
@@ -730,7 +1048,7 @@ struct OverviewScreen: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Planlagte ladeblokke")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color(white: 0.58))
                         ForEach(vehicle.blocks) { blk in
                             HStack {
                                 Image(systemName: "bolt.circle.fill")
@@ -738,17 +1056,18 @@ struct OverviewScreen: View {
                                 if let s = blk.startDate, let e = blk.endDate {
                                     Text("\(EVFormat.time(s)) – \(EVFormat.time(e))")
                                         .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
                                         .monospacedDigit()
                                 }
                                 Spacer()
                                 Text("\(EVFormat.kwh(blk.kwh)) · \(EVFormat.money(blk.cost))")
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color(white: 0.6))
                                     .monospacedDigit()
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 9)
-                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
                 }
@@ -757,10 +1076,11 @@ struct OverviewScreen: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text(skip.text)
                             .font(.caption)
+                            .foregroundStyle(.white)
                         Button {
                             Task { await store.applySkipExpensive(for: vehicle, targetSoc: skip.skipTargetSoc) }
                         } label: {
-                            Text("Nøjes med \(skip.skipTargetSoc) % i nat (spar \(EVFormat.oneDecimal(skip.savedKr)) kr)")
+                            Text("Nøjes med \(skip.skipTargetSoc)% i nat (spar \(EVFormat.oneDecimal(skip.savedKr)) kr)")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity, minHeight: 36)
                         }
@@ -768,12 +1088,12 @@ struct OverviewScreen: View {
                         .tint(EVColors.amber)
                     }
                     .padding(12)
-                    .background(EVColors.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    .background(EVColors.amber.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
                 }
             }
         }
         .padding(16)
-        .evCard(cornerRadius: 22)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func modeGrid(vehicle: EVVehicle, currentMode: EVChargeMode, isPlugged: Bool) -> some View {
@@ -847,36 +1167,36 @@ struct OverviewScreen: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(active ? tint : .primary.opacity(0.8))
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(active ? tint : Color.white.opacity(0.8))
                 Text(title)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(.white)
                 Text(subtitle)
                     .font(.system(size: 10))
-                    .foregroundStyle(active ? tint : .secondary)
+                    .foregroundStyle(active ? tint : Color(white: 0.56))
                     .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 74)
+            .frame(maxWidth: .infinity, minHeight: 72)
             .padding(.horizontal, 6)
-            .background(active ? tint.opacity(0.16) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .background(active ? tint.opacity(0.18) : Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .strokeBorder(active ? tint.opacity(0.7) : Color.primary.opacity(0.07), lineWidth: active ? 1.4 : 1)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.7) : Color.white.opacity(0.07), lineWidth: active ? 1.4 : 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
-        .buttonStyle(EVPressButtonStyle(cornerRadius: 15))
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 14))
         .disabled(store.isBusyCommand)
     }
 
-    // MARK: - "Bilen er færdig" rapport
+    // MARK: - "Bilen er færdig" rapport & Lade-assistent
 
     private func finishedChargeReportCard(report: EVChargeReport) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Bilen er færdig", systemImage: "checkmark.seal.fill")
-                    .font(.headline)
+                Label("Seneste opladning færdig", systemImage: "checkmark.seal.fill")
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(EVColors.emerald)
                 Spacer()
                 if let saved = report.saved, saved >= 1 {
@@ -885,11 +1205,11 @@ struct OverviewScreen: View {
                         .foregroundStyle(EVColors.emerald)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(EVColors.emerald.opacity(0.15), in: Capsule())
+                        .background(EVColors.emerald.opacity(0.16), in: Capsule())
                 }
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if let s0 = report.socStart, let s1 = report.socEnd {
                     reportStat(title: "Batteri", value: "\(Int(s0.rounded()))% → \(Int(s1.rounded()))%")
                 }
@@ -900,34 +1220,33 @@ struct OverviewScreen: View {
             if let avg = report.avgPrice {
                 Text("Gns. \(EVFormat.price(avg, currency: report.currency))\(report.finishedAt.flatMap(EVJSON.parseDate).map { " · Færdig kl. \(EVFormat.time($0))" } ?? "")")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(white: 0.56))
             }
         }
         .padding(16)
-        .evCard(cornerRadius: 22, accent: EVColors.emerald)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func reportStat(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(white: 0.56))
             Text(value)
                 .font(.subheadline.weight(.bold))
+                .foregroundStyle(.white)
                 .monospacedDigit()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12))
     }
-
-    // MARK: - Lade-assistent / Billig opfyldning
 
     private func cheapFillCard(vehicle: EVVehicle, suggestion: EVCheapFill) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Label("Lade-assistent", systemImage: "sparkles")
-                    .font(.headline)
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(EVColors.cyan)
                 Spacer()
                 Text("Spar ca. \(Int(suggestion.savingKr.rounded())) kr")
@@ -937,7 +1256,7 @@ struct OverviewScreen: View {
 
             Text(suggestion.text)
                 .font(.subheadline)
-                .foregroundStyle(.primary.opacity(0.92))
+                .foregroundStyle(.white.opacity(0.9))
 
             if suggestion.answer == nil {
                 HStack(spacing: 10) {
@@ -947,7 +1266,7 @@ struct OverviewScreen: View {
                         Label("Ja, udnyt billig nat", systemImage: "checkmark.circle.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: 42)
                             .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 12))
                             .contentShape(RoundedRectangle(cornerRadius: 12))
                     }
@@ -958,35 +1277,37 @@ struct OverviewScreen: View {
                     } label: {
                         Text("Nej tak")
                             .font(.subheadline.weight(.semibold))
-                            .frame(minWidth: 88, minHeight: 42)
+                            .frame(minWidth: 86, minHeight: 42)
                     }
                     .buttonStyle(.bordered)
+                    .tint(.white)
                 }
             } else {
                 Text(suggestion.answer == "yes" ? "Planlagt til den billige nat." : "Du valgte standardplanen.")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color(white: 0.58))
             }
         }
         .padding(16)
-        .evCard(cornerRadius: 22, accent: EVColors.cyan)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private func commuteAdviceCard(advice: EVCommuteAdvice, text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Lade-assistent", systemImage: "lightbulb.fill")
-                    .font(.headline)
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(EVColors.cyan)
                 Spacer()
                 if let days = advice.canWaitDays, days > 0 {
                     Text("Kan vente \(days) dage")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color(white: 0.58))
                 }
             }
             Text(text)
                 .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.9))
             if let lfp = advice.lfpTip, !lfp.isEmpty {
                 Text(lfp)
                     .font(.caption)
@@ -994,10 +1315,10 @@ struct OverviewScreen: View {
             }
         }
         .padding(16)
-        .evCard(cornerRadius: 22, accent: EVColors.cyan)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // MARK: - 24t / 36t Elpris-graf
+    // MARK: - Elpris-graf
 
     private func priceChartCard(prices: EVPricesResponse, vehicle: EVVehicle) -> some View {
         let hourly = prices.hourlySlots(hours: 30)
@@ -1018,6 +1339,7 @@ struct OverviewScreen: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Elpriser")
                         .font(.headline)
+                        .foregroundStyle(.white)
                     if let sel = selectedPriceSlot, let d = sel.startDate {
                         Text("Kl. \(EVFormat.time(d)): \(EVFormat.price(sel.price, currency: prices.currency))\(sel.estimated ? " (prognose)" : "")")
                             .font(.caption.weight(.semibold))
@@ -1034,7 +1356,7 @@ struct OverviewScreen: View {
                         RoundedRectangle(cornerRadius: 2).fill(EVColors.cyan).frame(width: 10, height: 10)
                         Text("Planlagt")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color(white: 0.58))
                     }
                 }
             }
@@ -1051,18 +1373,20 @@ struct OverviewScreen: View {
                 }
             }
             .chartXAxis {
-                AxisMarks(values: .stride(by: .hour, count: 6)) { value in
+                AxisMarks(values: .stride(by: .hour, count: 6)) { _ in
                     AxisValueLabel(format: .dateTime.hour(.twoDigits(amPM: .omitted)))
                         .font(.caption2)
+                        .foregroundStyle(Color(white: 0.56))
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { value in
-                    AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                    AxisGridLine().foregroundStyle(Color.white.opacity(0.08))
                     AxisValueLabel {
                         if let v = value.as(Double.self) {
                             Text(EVFormat.oneDecimal(v))
                                 .font(.caption2)
+                                .foregroundStyle(Color(white: 0.56))
                         }
                     }
                 }
@@ -1088,16 +1412,17 @@ struct OverviewScreen: View {
             }
         }
         .padding(16)
-        .evCard(cornerRadius: 22)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var emptyStateCard: some View {
         VStack(spacing: 12) {
             Image(systemName: "car.side")
                 .font(.largeTitle)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color(white: 0.58))
             Text("Ingen biler fundet endnu")
                 .font(.headline)
+                .foregroundStyle(.white)
             Button("Opdatér") {
                 Task { await store.refreshData(full: true) }
             }
@@ -1106,7 +1431,116 @@ struct OverviewScreen: View {
         }
         .frame(maxWidth: .infinity)
         .padding(32)
-        .evCard(cornerRadius: 22)
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+// MARK: - Tesla-app Horisontalt Batteri & Frunk/Bagklap Vektor-ikoner
+
+private struct TeslaBatteryGlyph: View {
+    let soc: Int
+    let isCharging: Bool
+
+    private var clamped: CGFloat {
+        CGFloat(max(5, min(100, soc))) / 100.0
+    }
+
+    private var fillColor: Color {
+        if isCharging { return EVColors.emerald }
+        if soc <= 18 { return EVColors.danger }
+        return Color(white: 0.55)
+    }
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.32), lineWidth: 1)
+                    )
+
+                RoundedRectangle(cornerRadius: 2.2, style: .continuous)
+                    .fill(fillColor)
+                    .padding(2)
+                    .frame(width: max(6, 33 * clamped))
+            }
+            .frame(width: 33, height: 14.5)
+
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(Color.white.opacity(0.32))
+                .frame(width: 2, height: 5.5)
+        }
+    }
+}
+
+/// Originalt Tesla Frunk-omrids (bilens front i profil med åben motorhjelm)
+private struct TeslaFrunkGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var p = Path()
+
+        // Karrosseri front + forrude
+        p.move(to: CGPoint(x: w * 0.94, y: h * 0.42))
+        p.addLine(to: CGPoint(x: w * 0.68, y: h * 0.42))
+        p.addLine(to: CGPoint(x: w * 0.50, y: h * 0.50))
+        p.addQuadCurve(
+            to: CGPoint(x: w * 0.12, y: h * 0.62),
+            control: CGPoint(x: w * 0.22, y: h * 0.52)
+        )
+        p.addQuadCurve(
+            to: CGPoint(x: w * 0.20, y: h * 0.74),
+            control: CGPoint(x: w * 0.10, y: h * 0.74)
+        )
+        p.addLine(to: CGPoint(x: w * 0.30, y: h * 0.74))
+        p.move(to: CGPoint(x: w * 0.56, y: h * 0.74))
+        p.addLine(to: CGPoint(x: w * 0.94, y: h * 0.74))
+
+        // Åben frontklap (frunk) løftet skråt op
+        p.move(to: CGPoint(x: w * 0.52, y: h * 0.46))
+        p.addLine(to: CGPoint(x: w * 0.20, y: h * 0.24))
+
+        // Forhjul
+        let r = min(w, h) * 0.145
+        let cx = w * 0.43
+        let cy = h * 0.74
+        p.addEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        return p
+    }
+}
+
+/// Originalt Tesla Bagklap-omrids (bilens bagende i profil med åben bagklap)
+private struct TeslaTrunkGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var p = Path()
+
+        // Karrosseri bagende + taglinje
+        p.move(to: CGPoint(x: w * 0.06, y: h * 0.42))
+        p.addLine(to: CGPoint(x: w * 0.34, y: h * 0.42))
+        p.addLine(to: CGPoint(x: w * 0.54, y: h * 0.52))
+        p.addLine(to: CGPoint(x: w * 0.88, y: h * 0.56))
+        p.addQuadCurve(
+            to: CGPoint(x: w * 0.82, y: h * 0.74),
+            control: CGPoint(x: w * 0.91, y: h * 0.72)
+        )
+        p.addLine(to: CGPoint(x: w * 0.70, y: h * 0.74))
+        p.move(to: CGPoint(x: w * 0.44, y: h * 0.74))
+        p.addLine(to: CGPoint(x: w * 0.06, y: h * 0.74))
+
+        // Åben bagklap løftet skråt op
+        p.move(to: CGPoint(x: w * 0.48, y: h * 0.47))
+        p.addLine(to: CGPoint(x: w * 0.80, y: h * 0.23))
+
+        // Baghjul
+        let r = min(w, h) * 0.145
+        let cx = w * 0.57
+        let cy = h * 0.74
+        p.addEllipse(in: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+        return p
     }
 }
 
@@ -1259,20 +1693,39 @@ struct ChargeLimitSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
+            VStack(spacing: 22) {
                 Text("\(Int(limit.rounded())) %")
                     .font(.system(size: 48, weight: .bold, design: .rounded))
                     .foregroundStyle(EVColors.emerald)
                 Slider(value: $limit, in: 50...100, step: 1)
                     .tint(EVColors.emerald)
                     .padding(.horizontal)
-                Text("Sætter bilens egen ladegrænse direkte via bil-API'et.")
+
+                HStack(spacing: 10) {
+                    ForEach([60, 80, 90, 100], id: \.self) { preset in
+                        Button("\(preset)%") {
+                            limit = Double(preset)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 38)
+                        .background(
+                            Int(limit.rounded()) == preset ? EVColors.emerald.opacity(0.22) : Color.primary.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .foregroundStyle(Int(limit.rounded()) == preset ? EVColors.emerald : .primary)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+
+                Text("Sætter bilens indbyggede ladegrænse direkte via Tesla Fleet.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
                 Spacer()
             }
             .padding(24)
-            .navigationTitle("Bilens ladeloft")
+            .navigationTitle("Opladning & Ladeloft")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
@@ -1296,7 +1749,6 @@ struct ChargeLimitSheet: View {
     }
 }
 
-
 struct ClimateTempSheet: View {
     let store: EVStore
     let vehicle: EVVehicle
@@ -1310,23 +1762,69 @@ struct ClimateTempSheet: View {
     }
 
     var body: some View {
+        let climateOn = vehicle.telemetry?.climateOn ?? false
+        let defrostOn = vehicle.telemetry?.defrostOn ?? false
+
         NavigationStack {
-            VStack(spacing: 24) {
+            VStack(spacing: 22) {
+                if let inside = vehicle.telemetry?.insideTempC {
+                    Text("Kabine nu \(Int(inside.rounded()))°C\(vehicle.telemetry?.outsideTempC.map { " · Ude \(Int($0.rounded()))°C" } ?? "")")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+
                 Text("\(EVFormat.oneDecimal(tempC)) °C")
                     .font(.system(size: 48, weight: .bold, design: .rounded))
                     .foregroundStyle(EVColors.cyan)
+
                 Slider(value: $tempC, in: 16...28, step: 0.5)
                     .tint(EVColors.cyan)
                     .padding(.horizontal)
+
+                HStack(spacing: 12) {
+                    Button {
+                        Task {
+                            await store.sendVehicleCommand(
+                                climateOn ? "climate_off" : "climate_on",
+                                for: vehicle,
+                                successLabel: climateOn ? "Klima slukket" : "Klima startet"
+                            )
+                        }
+                    } label: {
+                        Label(climateOn ? "Sluk klima" : "Tænd klima", systemImage: "fan.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(climateOn ? EVColors.cyan : .gray)
+
+                    Button {
+                        Task {
+                            await store.sendVehicleCommand(
+                                defrostOn ? "defrost_off" : "defrost_on",
+                                for: vehicle,
+                                successLabel: defrostOn ? "Afrimning slukket" : "Max afrimning startet"
+                            )
+                        }
+                    } label: {
+                        Label(defrostOn ? "Stop afrim" : "Max afrim", systemImage: "flame.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(EVColors.amber)
+                }
+                .padding(.horizontal)
+
                 Spacer()
             }
             .padding(24)
-            .navigationTitle("Kabinetemperatur")
+            .navigationTitle("Klima")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Luk") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Sæt") {
+                    Button("Sæt temp") {
                         Task {
                             await store.sendVehicleCommand(
                                 "set_temps",
@@ -1344,7 +1842,7 @@ struct ClimateTempSheet: View {
     }
 }
 
-// MARK: - Mere bilkontrol-sheet (med 2-trins 5s bekræftelse)
+// MARK: - Betjening / Mere bilkontrol-sheet (med 2-trins 5s bekræftelse + Dæktryk)
 
 struct MoreControlsSheet: View {
     let store: EVStore
@@ -1386,146 +1884,165 @@ struct MoreControlsSheet: View {
         let defrostOn = vehicle.telemetry?.defrostOn ?? false
         let sentryOn = vehicle.telemetry?.sentryMode ?? false
         let chargeLimit = Int((vehicle.telemetry?.chargeLimitSoc ?? vehicle.targetSoc).rounded())
+        let det = vehicle.telemetry?.details
 
         NavigationStack {
             ScrollView {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    moreTile(
-                        key: "defrost",
-                        symbol: "windshield.front.and.heat.waves",
-                        title: "Max Afrimning",
-                        subtitle: defrostOn ? "Aktiv" : "Fra",
-                        active: defrostOn,
-                        tint: EVColors.amber
-                    ) {
-                        armOrRun(key: "defrost") {
-                            Task {
-                                await store.sendVehicleCommand(
-                                    defrostOn ? "defrost_off" : "defrost_on",
-                                    for: vehicle,
-                                    successLabel: defrostOn ? "Afrimning slukket" : "Afrimning startet"
-                                )
+                VStack(alignment: .leading, spacing: 16) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                        moreTile(
+                            key: "defrost",
+                            symbol: "windshield.front.and.heat.waves",
+                            title: "Max Afrimning",
+                            subtitle: defrostOn ? "Aktiv" : "Fra",
+                            active: defrostOn,
+                            tint: EVColors.amber
+                        ) {
+                            armOrRun(key: "defrost") {
+                                Task {
+                                    await store.sendVehicleCommand(
+                                        defrostOn ? "defrost_off" : "defrost_on",
+                                        for: vehicle,
+                                        successLabel: defrostOn ? "Afrimning slukket" : "Afrimning startet"
+                                    )
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "sentry",
+                            symbol: "shield.lefthalf.filled",
+                            title: "Sentry Mode",
+                            subtitle: sentryOn ? "Aktiv" : "Fra",
+                            active: sentryOn,
+                            tint: EVColors.danger
+                        ) {
+                            armOrRun(key: "sentry") {
+                                Task {
+                                    await store.sendVehicleCommand(
+                                        sentryOn ? "sentry_off" : "sentry_on",
+                                        for: vehicle,
+                                        successLabel: sentryOn ? "Sentry slukket" : "Sentry aktiveret"
+                                    )
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "flash",
+                            symbol: "sun.max.fill",
+                            title: "Blink lys",
+                            subtitle: "Find bil",
+                            active: false,
+                            tint: EVColors.amber
+                        ) {
+                            armOrRun(key: "flash") {
+                                Task {
+                                    await store.sendVehicleCommand("flash", for: vehicle, successLabel: "Blinkede med lygter")
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "honk",
+                            symbol: "speaker.wave.3.fill",
+                            title: "Dyt horn",
+                            subtitle: "Lydsignal",
+                            active: false,
+                            tint: EVColors.amber
+                        ) {
+                            armOrRun(key: "honk") {
+                                Task {
+                                    await store.sendVehicleCommand("honk", for: vehicle, successLabel: "Dyttede")
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "vent",
+                            symbol: "wind",
+                            title: "Luft vinduer",
+                            subtitle: "Åbn på klem",
+                            active: false,
+                            tint: EVColors.cyan
+                        ) {
+                            armOrRun(key: "vent") {
+                                Task {
+                                    await store.sendVehicleCommand("vent_windows", for: vehicle, successLabel: "Vinduer sat på klem")
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "close_win",
+                            symbol: "rectangle.portrait.and.arrow.right",
+                            title: "Luk vinduer",
+                            subtitle: "Luk alle ruder",
+                            active: false,
+                            tint: EVColors.emerald
+                        ) {
+                            armOrRun(key: "close_win") {
+                                Task {
+                                    await store.sendVehicleCommand("close_windows", for: vehicle, successLabel: "Vinduer lukkes")
+                                }
+                            }
+                        }
+
+                        moreTile(
+                            key: "temp",
+                            symbol: "thermometer.medium",
+                            title: "Temperatur",
+                            subtitle: "\(Int((vehicle.telemetry?.driverTempC ?? 21).rounded())) °C",
+                            active: false,
+                            tint: EVColors.cyan,
+                            action: onOpenTemp
+                        )
+
+                        moreTile(
+                            key: "limit",
+                            symbol: "gauge.with.needle",
+                            title: "Ladeloft",
+                            subtitle: "\(chargeLimit) %",
+                            active: chargeLimit >= 95,
+                            tint: EVColors.emerald,
+                            action: onOpenLimit
+                        )
+
+                        moreTile(
+                            key: "sync",
+                            symbol: "arrow.clockwise",
+                            title: "Væk & opdatér",
+                            subtitle: "Frisk status fra bilen",
+                            active: false,
+                            tint: EVColors.emerald
+                        ) {
+                            armOrRun(key: "sync") {
+                                Task {
+                                    await store.syncVehicle(vehicle, wake: true)
+                                }
                             }
                         }
                     }
 
-                    moreTile(
-                        key: "sentry",
-                        symbol: "shield.lefthalf.filled",
-                        title: "Sentry Mode",
-                        subtitle: sentryOn ? "Aktiv" : "Fra",
-                        active: sentryOn,
-                        tint: EVColors.danger
-                    ) {
-                        armOrRun(key: "sentry") {
-                            Task {
-                                await store.sendVehicleCommand(
-                                    sentryOn ? "sentry_off" : "sentry_on",
-                                    for: vehicle,
-                                    successLabel: sentryOn ? "Sentry slukket" : "Sentry aktiveret"
-                                )
+                    // Live TPMS Dæktryk når bilen rapporterer det
+                    if det?.tpmsFL != nil || det?.tpmsFR != nil || det?.tpmsRL != nil || det?.tpmsRR != nil {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Dæktryk (TPMS)")
+                                .font(.subheadline.weight(.bold))
+                            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                                tpmsCell(label: "For venstre", bar: det?.tpmsFL)
+                                tpmsCell(label: "For højre", bar: det?.tpmsFR)
+                                tpmsCell(label: "Bag venstre", bar: det?.tpmsRL)
+                                tpmsCell(label: "Bag højre", bar: det?.tpmsRR)
                             }
                         }
-                    }
-
-                    moreTile(
-                        key: "flash",
-                        symbol: "sun.max.fill",
-                        title: "Blink lys",
-                        subtitle: "Find bil",
-                        active: false,
-                        tint: EVColors.amber
-                    ) {
-                        armOrRun(key: "flash") {
-                            Task {
-                                await store.sendVehicleCommand("flash", for: vehicle, successLabel: "Blinkede med lygter")
-                            }
-                        }
-                    }
-
-                    moreTile(
-                        key: "honk",
-                        symbol: "speaker.wave.3.fill",
-                        title: "Dyt horn",
-                        subtitle: "Lydsignal",
-                        active: false,
-                        tint: EVColors.amber
-                    ) {
-                        armOrRun(key: "honk") {
-                            Task {
-                                await store.sendVehicleCommand("honk", for: vehicle, successLabel: "Dyttede")
-                            }
-                        }
-                    }
-
-                    moreTile(
-                        key: "vent",
-                        symbol: "wind",
-                        title: "Luft vinduer",
-                        subtitle: "Åbn på klem",
-                        active: false,
-                        tint: EVColors.cyan
-                    ) {
-                        armOrRun(key: "vent") {
-                            Task {
-                                await store.sendVehicleCommand("vent_windows", for: vehicle, successLabel: "Vinduer sat på klem")
-                            }
-                        }
-                    }
-
-                    moreTile(
-                        key: "close_win",
-                        symbol: "rectangle.portrait.and.arrow.right",
-                        title: "Luk vinduer",
-                        subtitle: "Luk alle ruder",
-                        active: false,
-                        tint: EVColors.emerald
-                    ) {
-                        armOrRun(key: "close_win") {
-                            Task {
-                                await store.sendVehicleCommand("close_windows", for: vehicle, successLabel: "Vinduer lukkes")
-                            }
-                        }
-                    }
-
-                    moreTile(
-                        key: "temp",
-                        symbol: "thermometer.medium",
-                        title: "Temperatur",
-                        subtitle: "\(Int((vehicle.telemetry?.driverTempC ?? 21).rounded())) °C",
-                        active: false,
-                        tint: EVColors.cyan,
-                        action: onOpenTemp
-                    )
-
-                    moreTile(
-                        key: "limit",
-                        symbol: "gauge.with.needle",
-                        title: "Ladeloft",
-                        subtitle: "\(chargeLimit) %",
-                        active: chargeLimit >= 95,
-                        tint: EVColors.emerald,
-                        action: onOpenLimit
-                    )
-
-                    moreTile(
-                        key: "sync",
-                        symbol: "arrow.clockwise",
-                        title: "Væk & opdatér",
-                        subtitle: "Frisk status",
-                        active: false,
-                        tint: EVColors.emerald
-                    ) {
-                        armOrRun(key: "sync") {
-                            Task {
-                                await store.syncVehicle(vehicle, wake: true)
-                            }
-                        }
+                        .padding(14)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
                 }
                 .padding(16)
             }
-            .navigationTitle("Mere · \(vehicle.name)")
+            .navigationTitle("Betjening · \(vehicle.name)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1534,6 +2051,22 @@ struct MoreControlsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func tpmsCell(label: String, bar: Double?) -> some View {
+        HStack {
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(bar != nil ? String(format: "%.2f bar", bar!).replacingOccurrences(of: ".", with: ",") : "–")
+                .font(.caption.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle((bar ?? 2.9) < 2.5 ? EVColors.amber : .primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func moreTile(

@@ -30,6 +30,7 @@ final class EVStore {
     private(set) var toastMessage: String?
     private(set) var toastIsError = false
     private(set) var vehicleImages: [String: UIImage] = [:]
+    @ObservationIgnored private var vehicleImagePaths: [String: String] = [:]
 
     var themeSetting: EVThemeSetting = EVSharedSettings.themeSetting {
         didSet { EVSharedSettings.themeSetting = themeSetting }
@@ -241,11 +242,12 @@ final class EVStore {
 
     private func loadVehicleImages(for list: [EVVehicle], using client: EVAPIClient) async {
         for v in list {
-            guard vehicleImages[v.id] == nil else { continue }
             let path = v.resolvedImageURL ?? v.defaultImageURL
             guard let path, !path.isEmpty, !path.lowercased().hasSuffix(".svg") else { continue }
+            if vehicleImages[v.id] != nil && vehicleImagePaths[v.id] == path { continue }
             if let data = await client.fetchImageData(path: path), let img = UIImage(data: data) {
                 self.vehicleImages[v.id] = img
+                self.vehicleImagePaths[v.id] = path
             }
         }
     }

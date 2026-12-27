@@ -183,7 +183,7 @@ struct EVCarImage: View {
     }
 
     private var name: String {
-        let plugged = story.phase == .charging || story.phase == .finished || (assumeStarted && story.phase == .planned)
+        let plugged = story.isPlugged || story.phase == .charging || story.phase == .finished || story.phase == .planned
         let base = plugged ? "car_charging" : "car_front"
         switch size {
         case .full: return base
