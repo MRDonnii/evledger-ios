@@ -12,6 +12,7 @@ struct OverviewScreen: View {
     @State private var showChargeLimitSheet = false
     @State private var showClimateTempSheet = false
     @State private var showMoreControlsSheet = false
+    @State private var showReleaseNotesSheet = false
     @State private var showSecuritySheet = false
     @State private var showServiceSheet = false
     @State private var showGuestSheet = false
@@ -37,19 +38,6 @@ struct OverviewScreen: View {
         NavigationStack {
             ZStack {
                 showroomBase.ignoresSafeArea()
-
-                // Diskret dæmpet Tesla-baggrund når man scroller ned i menulisten (1:1 som i IMG_3338)
-                if let bgVeh = store.activeVehicle, bgVeh.isTeslaVehicle {
-                    let bgCharger = store.activeCharger
-                    let bgPlugged = bgVeh.isEffectivelyPlugged || (bgCharger?.activeVehicleID == bgVeh.id && bgCharger?.isPlugged == true)
-                    Image(activeTeslaHeroAsset(vehicle: bgVeh, isPlugged: bgPlugged))
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .opacity(0.13)
-                        .offset(y: -70)
-                        .allowsHitTesting(false)
-                }
 
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
@@ -161,6 +149,11 @@ struct OverviewScreen: View {
             .sheet(isPresented: $showServiceSheet) {
                 if let v = store.activeVehicle {
                     TeslaServiceSheet(store: store, vehicle: v)
+                }
+            }
+            .sheet(isPresented: $showReleaseNotesSheet) {
+                if let v = store.activeVehicle {
+                    TeslaReleaseNotesSheet(store: store, vehicle: v)
                 }
             }
         }
@@ -977,30 +970,41 @@ struct OverviewScreen: View {
             }
             .buttonStyle(.plain)
         }
-        .background(cardSurface.opacity(0.94), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func softwareVersionCard(version: String) -> some View {
-        Button {
-            showMoreControlsSheet = true
+        let cleanVer = version.split(separator: " ").first.map(String.init) ?? version
+        let pendingVer = vehicleHasPendingUpdate(store.activeVehicle)
+        return Button {
+            showReleaseNotesSheet = true
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(Color(white: 0.62))
+                    .foregroundStyle(pendingVer ? EVColors.emerald : Color(white: 0.62))
                     .frame(width: 28)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Versionsnoter")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
-                    Text(version)
+                    Text(cleanVer)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color(white: 0.56))
                         .monospacedDigit()
                 }
 
                 Spacer()
+
+                if pendingVer {
+                    Text("Ny opdatering")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(EVColors.emerald)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(EVColors.emerald.opacity(0.16), in: Capsule())
+                }
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
@@ -1011,6 +1015,12 @@ struct OverviewScreen: View {
             .background(cardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    private func vehicleHasPendingUpdate(_ vehicle: EVVehicle?) -> Bool {
+        guard let st = vehicle?.telemetry?.details?.swUpdateStatus?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !st.isEmpty else { return false }
+        return true
     }
 
     private func teslaMenuSection(vehicle: EVVehicle, charger: EVCharger?) -> some View {
@@ -3392,6 +3402,269 @@ struct GuestChargeSheet: View {
                 if selectedChargerID.isEmpty, let first = chargers.first {
                     selectedChargerID = first.id
                     amps = max(6.0, first.maxCurrent ?? 16.0)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Versionsnoter Sheet (Bilens Tesla-firmware + EV Ledger versionsnoter)
+
+private struct TeslaReleaseNotesSheet: View {
+    let store: EVStore
+    let vehicle: EVVehicle
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var armedUpdate = false
+    @State private var armedSeconds = 0
+    @State private var armedTask: Task<Void, Never>?
+
+    private var rawCarVersion: String {
+        vehicle.telemetry?.details?.carVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var cleanCarVersion: String {
+        rawCarVersion.split(separator: " ").first.map(String.init) ?? rawCarVersion
+    }
+
+    private var carBuildHash: String? {
+        let parts = rawCarVersion.split(separator: " ")
+        return parts.count > 1 ? String(parts[1]) : nil
+    }
+
+    private var appVersion: String {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.11"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+        return "\(ver) (build \(build))"
+    }
+
+    private var officialTeslaNotesURL: URL? {
+        guard !cleanCarVersion.isEmpty else { return nil }
+        let safe = cleanCarVersion.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanCarVersion
+        return URL(string: "https://www.notateslaapp.com/software-updates/version/\(safe)/release-notes")
+    }
+
+    private func armOrRunUpdate(_ run: @escaping () -> Void) {
+        if armedUpdate {
+            armedTask?.cancel()
+            armedUpdate = false
+            armedSeconds = 0
+            EVHaptics.success()
+            run()
+            return
+        }
+        EVHaptics.selection()
+        armedTask?.cancel()
+        armedUpdate = true
+        armedSeconds = 5
+        armedTask = Task { @MainActor in
+            for s in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedUpdate else { return }
+                if s == 0 {
+                    armedUpdate = false
+                    armedSeconds = 0
+                } else {
+                    armedSeconds = s
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let det = vehicle.telemetry?.details
+        let updStatus = det?.swUpdateStatus?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let updVer = det?.swUpdateVersion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 1. Bilens installerede Tesla-software
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(vehicle.name) · Software")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color(white: 0.6))
+                                Text(cleanCarVersion.isEmpty ? "Ukendt version" : "Tesla v\(cleanCarVersion)")
+                                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                                    .foregroundStyle(.white)
+                                    .monospacedDigit()
+                                if let hash = carBuildHash {
+                                    Text("Build \(hash)")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(Color(white: 0.48))
+                                }
+                            }
+
+                            Spacer()
+
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(updStatus.isEmpty ? EVColors.emerald : EVColors.amber)
+                                    .frame(width: 7, height: 7)
+                                Text(updStatus.isEmpty ? "Opdateret" : "Opdatering klar")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(updStatus.isEmpty ? EVColors.emerald : EVColors.amber)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background((updStatus.isEmpty ? EVColors.emerald : EVColors.amber).opacity(0.15), in: Capsule())
+                        }
+
+                        if !updStatus.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text(updVer.isEmpty ? "Softwareopdatering (\(updStatus))" : "Ny version: \(updVer) (\(updStatus))")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                    Spacer()
+                                    if let dl = det?.swUpdateDownloadPct, dl > 0, dl < 100 {
+                                        Text("Henter \(dl)%")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(Color(white: 0.65))
+                                    } else if let inst = det?.swUpdateInstallPct, inst > 0 {
+                                        Text("Installerer \(inst)%")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(EVColors.amber)
+                                    }
+                                }
+
+                                Button {
+                                    let isScheduled = updStatus.lowercased() == "scheduled"
+                                    armOrRunUpdate {
+                                        Task {
+                                            await store.sendVehicleCommand(
+                                                isScheduled ? "cancel_software_update" : "schedule_software_update",
+                                                for: vehicle,
+                                                params: isScheduled ? [:] : ["delay_sec": 120],
+                                                sensitiveReason: isScheduled ? "Annullér softwareopdatering" : "Installér softwareopdatering på \(vehicle.name)",
+                                                successLabel: isScheduled ? "Opdatering annulleret" : "Softwareopdatering startet"
+                                            )
+                                        }
+                                    }
+                                } label: {
+                                    let isScheduled = updStatus.lowercased() == "scheduled"
+                                    HStack {
+                                        Image(systemName: armedUpdate ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                                        Text(
+                                            armedUpdate
+                                                ? "Tryk igen for at bekræfte (\(armedSeconds)s)"
+                                                : (isScheduled ? "Annullér planlagt opdatering" : "Installér softwareopdatering")
+                                        )
+                                        .font(.subheadline.weight(.bold))
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(armedUpdate ? EVColors.amber : EVColors.emerald, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .foregroundStyle(.black)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(12)
+                            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+
+                        if let url = officialTeslaNotesURL {
+                            Link(destination: url) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(EVColors.cyan)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Læs Teslas fulde versionsnoter for \(cleanCarVersion)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                        Text("Åbner komplet gennemgang af alle nyheder i bilens firmware")
+                                            .font(.caption)
+                                            .foregroundStyle(Color(white: 0.55))
+                                    }
+                                    Spacer()
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(Color(white: 0.45))
+                                }
+                                .padding(12)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            }
+                        }
+                    }
+                    .padding(16)
+                    .background(Color(red: 0.125, green: 0.129, blue: 0.149), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    // 2. EV Ledger iOS & Server versionsnoter
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("EV Ledger iOS")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Text("Version \(appVersion)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(Color(white: 0.55))
+                            }
+                            Spacer()
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(EVColors.emerald)
+                        }
+
+                        Divider().overlay(Color.white.opacity(0.1))
+
+                        releaseNoteItem(
+                            version: "1.0.11 — Versionsnoter & ren menuscroll",
+                            points: [
+                                "Fjernet fastlåst bil-baggrund bag menulisten ved scroll, så kun bilen i toppen vises rent.",
+                                "Ny dedikeret Versionsnoter-skærm med bilens Tesla-firmware, opdateringsstatus og direkte link til Teslas firmware-noter."
+                            ]
+                        )
+
+                        releaseNoteItem(
+                            version: "1.0.9 – 1.0.10 — Engangs-klimaplan & lodret Betjening",
+                            points: [
+                                "Engangs-klimaplan (Klar kl., fx til dagen efter) og fast uge-forvarmning direkte under Klima med 2-vejs Home Assistant-synk.",
+                                "Fuldskærms Betjening i 100 % lodret fugleperspektiv med Åbn frunk/bagklap, lås på glastaget, live dæktryk (bar) og Blink/Dyt/Fjernstart/Ventilere."
+                            ]
+                        )
+
+                        releaseNoteItem(
+                            version: "1.0.6 – 1.0.8 — Tesla Showroom, Ladekort & Live tilstande",
+                            points: [
+                                "Originalt mørkt Tesla-showroom med koksgrå Model 3, live Wall Connector ladestander, åbne døre/frunk/bagklap og kabinevarme-animation.",
+                                "Dansk AFIR + Supercharger ladekort med over 7.100 ladestandere og live kr/kWh-priser samt Gæstemode og alle 4 Tesla-widgets."
+                            ]
+                        )
+                    }
+                    .padding(16)
+                    .background(Color(red: 0.125, green: 0.129, blue: 0.149), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .padding(16)
+            }
+            .background(Color(red: 0.067, green: 0.071, blue: 0.082).ignoresSafeArea())
+            .navigationTitle("Versionsnoter")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Luk") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func releaseNoteItem(version: String, points: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(version)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            ForEach(points, id: \.self) { pt in
+                HStack(alignment: .top, spacing: 8) {
+                    Circle()
+                        .fill(EVColors.emerald)
+                        .frame(width: 5, height: 5)
+                        .padding(.top, 6)
+                    Text(pt)
+                        .font(.caption)
+                        .foregroundStyle(Color(white: 0.68))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

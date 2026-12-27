@@ -317,6 +317,10 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
     let valetMode: Bool?
     let speedLimitActive: Bool?
     let speedLimitKmh: Double?
+    let swUpdateStatus: String?
+    let swUpdateVersion: String?
+    let swUpdateDownloadPct: Int?
+    let swUpdateInstallPct: Int?
 
     enum CodingKeys: String, CodingKey {
         case doorFL = "door_fl"
@@ -346,6 +350,10 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
         case valetMode = "valet_mode"
         case speedLimitActive = "speed_limit_active"
         case speedLimitKmh = "speed_limit_kmh"
+        case swUpdateStatus = "sw_update_status"
+        case swUpdateVersion = "sw_update_version"
+        case swUpdateDownloadPct = "sw_update_download_pct"
+        case swUpdateInstallPct = "sw_update_install_pct"
     }
 
     init(from decoder: Decoder) throws {
@@ -377,6 +385,10 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
         valetMode = c.decodeLossyBool(forKey: .valetMode)
         speedLimitActive = c.decodeLossyBool(forKey: .speedLimitActive)
         speedLimitKmh = c.decodeLossyDouble(forKey: .speedLimitKmh)
+        swUpdateStatus = try? c.decodeIfPresent(String.self, forKey: .swUpdateStatus)
+        swUpdateVersion = try? c.decodeIfPresent(String.self, forKey: .swUpdateVersion)
+        swUpdateDownloadPct = c.decodeLossyInt(forKey: .swUpdateDownloadPct)
+        swUpdateInstallPct = c.decodeLossyInt(forKey: .swUpdateInstallPct)
     }
 
     var isLatchEngaged: Bool {
