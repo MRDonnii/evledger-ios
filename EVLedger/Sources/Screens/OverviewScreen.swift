@@ -2696,7 +2696,7 @@ struct MoreControlsSheet: View {
                             Image(isPlugged ? "tesla_topdown_plugged" : "tesla_topdown_unplugged")
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: min(w * 0.92, 370), height: h * 0.97)
+                                .frame(width: min(w * 0.96, 385), height: h * 0.98)
                         } else {
                             Image(systemName: "car.top.door.front.left.and.front.right.open")
                                 .resizable()
@@ -2722,7 +2722,7 @@ struct MoreControlsSheet: View {
                                 }
                             }
                         }
-                        .position(x: w * 0.50, y: h * 0.22)
+                        .position(x: w * 0.50, y: h * 0.21)
 
                         // 2. Lås / Lås op midt på glastaget
                         Button {
@@ -2796,7 +2796,7 @@ struct MoreControlsSheet: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .position(x: w * 0.13, y: h * 0.84)
+                        .position(x: w * 0.12, y: h * 0.83)
 
                         // 5. Live Dæktryk-bobler ved alle 4 hjul når "bar" øverst til højre er slået til
                         if showTirePressure {
