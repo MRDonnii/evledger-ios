@@ -20,6 +20,8 @@ final class EVStore {
     private(set) var historySummary: EVHistorySummary?
     private(set) var checks: [EVCheckItem] = []
     private(set) var mapStations: [EVMapStation] = []
+    private(set) var mapTotalInRadius: Int = 0
+    private(set) var mapError: String?
     private(set) var updateCheck: EVUpdateCheckResponse?
 
     var selectedVehicleID: String? = EVSharedSettings.selectedVehicleID
@@ -226,10 +228,26 @@ final class EVStore {
         if let sum = await sumTask { self.historySummary = sum }
     }
 
-    func refreshMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, fastOnly: Bool = false, query: String = "") async {
-        guard let client = activeClient else { return }
-        if let list = try? await client.fetchMapChargers(lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query) {
-            self.mapStations = list
+    @discardableResult
+    func refreshMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, fastOnly: Bool = false, query: String = "") async -> EVMapChargersResponse? {
+        guard let client = activeClient else {
+            await connectAndRefresh(full: false)
+            guard let retryClient = activeClient else { return nil }
+            return try? await performMapFetch(client: retryClient, lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+        }
+        return try? await performMapFetch(client: client, lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+    }
+
+    private func performMapFetch(client: EVAPIClient, lat: Double, lon: Double, radiusKm: Int, fastOnly: Bool, query: String) async throws -> EVMapChargersResponse {
+        do {
+            let res = try await client.fetchMapChargersResponse(lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+            self.mapStations = res.stations
+            self.mapTotalInRadius = res.totalInRadius ?? res.stations.count
+            self.mapError = nil
+            return res
+        } catch {
+            self.mapError = error.localizedDescription
+            throw error
         }
     }
 

@@ -1375,17 +1375,21 @@ struct EVHistorySummary: Codable, Sendable {
 
 struct EVMapStation: Codable, Sendable, Identifiable {
     let id: String
+    let kind: String?
     let name: String
     let operatorName: String?
     let address: String?
     let lat: Double
     let lon: Double
     let maxKw: Double?
+    let fast: Bool
     let connectors: Int?
+    let plugs: [String]
+    let price: Double?
     let distanceKm: Double?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, address, lat, lon, connectors
+        case id, kind, name, address, lat, lon, latitude, longitude, connectors, points, plugs, price, fast
         case operatorName = "operator"
         case maxKw = "max_kw"
         case distanceKm = "distance_km"
@@ -1393,30 +1397,65 @@ struct EVMapStation: Codable, Sendable, Identifiable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let latVal = c.decodeLossyDouble(forKey: .lat) ?? 0
-        let lonVal = c.decodeLossyDouble(forKey: .lon) ?? 0
+        let latVal = c.decodeLossyDouble(forKey: .lat) ?? c.decodeLossyDouble(forKey: .latitude) ?? 0
+        let lonVal = c.decodeLossyDouble(forKey: .lon) ?? c.decodeLossyDouble(forKey: .longitude) ?? 0
         lat = latVal
         lon = lonVal
         id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? "\(latVal),\(lonVal)"
+        kind = try? c.decodeIfPresent(String.self, forKey: .kind)
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? "Ladestander"
         operatorName = try? c.decodeIfPresent(String.self, forKey: .operatorName)
         address = try? c.decodeIfPresent(String.self, forKey: .address)
-        maxKw = c.decodeLossyDouble(forKey: .maxKw)
-        connectors = c.decodeLossyInt(forKey: .connectors)
+        let kw = c.decodeLossyDouble(forKey: .maxKw)
+        maxKw = kw
+        fast = c.decodeLossyBool(forKey: .fast) ?? ((kw ?? 0) > 22.5)
+        connectors = c.decodeLossyInt(forKey: .points) ?? c.decodeLossyInt(forKey: .connectors)
+        plugs = (try? c.decodeIfPresent([String].self, forKey: .plugs)) ?? []
+        price = c.decodeLossyDouble(forKey: .price)
         distanceKm = c.decodeLossyDouble(forKey: .distanceKm)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(operatorName, forKey: .operatorName)
+        try c.encodeIfPresent(address, forKey: .address)
+        try c.encode(lat, forKey: .lat)
+        try c.encode(lon, forKey: .lon)
+        try c.encodeIfPresent(maxKw, forKey: .maxKw)
+        try c.encode(fast, forKey: .fast)
+        try c.encodeIfPresent(connectors, forKey: .connectors)
+        try c.encode(plugs, forKey: .plugs)
+        try c.encodeIfPresent(price, forKey: .price)
+        try c.encodeIfPresent(distanceKm, forKey: .distanceKm)
     }
 }
 
 struct EVMapChargersResponse: Codable, Sendable {
     let stations: [EVMapStation]
+    let totalInRadius: Int?
+    let centerLat: Double?
+    let centerLon: Double?
+    let resolvedPlace: String?
 
     enum CodingKeys: String, CodingKey {
         case stations
+        case totalInRadius = "total_in_radius"
+        case centerLat = "center_lat"
+        case centerLon = "center_lon"
+        case resolvedPlace = "resolved_place"
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        stations = (try? c.decodeIfPresent([EVMapStation].self, forKey: .stations)) ?? []
+        let raw = (try? c.decodeIfPresent([EVMapStation].self, forKey: .stations)) ?? []
+        stations = raw.filter { abs($0.lat) > 0.05 || abs($0.lon) > 0.05 }
+        totalInRadius = c.decodeLossyInt(forKey: .totalInRadius)
+        centerLat = c.decodeLossyDouble(forKey: .centerLat)
+        centerLon = c.decodeLossyDouble(forKey: .centerLon)
+        resolvedPlace = try? c.decodeIfPresent(String.self, forKey: .resolvedPlace)
     }
 }
 

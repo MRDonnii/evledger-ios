@@ -20,6 +20,10 @@ struct OverviewScreen: View {
     @State private var armedLabel: String?
     @State private var armedSeconds: Int = 0
     @State private var armedTask: Task<Void, Never>?
+    @State private var optFrunkOpen: Bool?
+    @State private var optTrunkOpen: Bool?
+    @State private var optClimateOn: Bool?
+    @State private var optTask: Task<Void, Never>?
 
     private let showroomTop = Color(red: 0.075, green: 0.078, blue: 0.090)   // #131417
     private let showroomBase = Color(red: 0.067, green: 0.071, blue: 0.082)  // #111215
@@ -313,23 +317,44 @@ struct OverviewScreen: View {
                 .frame(height: 238)
 
                 if vehicle.isTeslaVehicle {
-                    Image(isPlugged ? "tesla_hero_plugged" : "tesla_hero_unplugged")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0.0),
-                                    .init(color: .black, location: 0.07),
-                                    .init(color: .black, location: 0.91),
-                                    .init(color: .clear, location: 1.0),
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
+                    let heroAsset = activeTeslaHeroAsset(vehicle: vehicle, isPlugged: isPlugged)
+                    let effClimate = optClimateOn ?? (vehicle.telemetry?.climateOn == true)
+                    let effDefrost = vehicle.telemetry?.defrostOn == true || vehicle.telemetry?.details?.frontDefrost == true || vehicle.telemetry?.details?.rearDefrost == true
+                    let insideC = vehicle.telemetry?.insideTempC ?? 14.0
+                    let targetC = vehicle.telemetry?.driverTempC ?? 21.0
+                    let isCooling = effClimate && !effDefrost && targetC < insideC - 0.6
+
+                    ZStack {
+                        Image(heroAsset)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.0),
+                                        .init(color: .black, location: 0.07),
+                                        .init(color: .black, location: 0.91),
+                                        .init(color: .clear, location: 1.0),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
                             )
-                        )
-                        .animation(.easeInOut(duration: 0.3), value: isPlugged)
+                            .animation(.easeInOut(duration: 0.32), value: heroAsset)
+
+                        // Live animationer direkte på bilen: varme-/køle-luftstrømme i kabinen, orange afrimningsrude, lade-puls & Sentry
+                        if effClimate || effDefrost || isCharging || vehicle.telemetry?.sentryMode == true {
+                            TeslaLiveClimateOverlay(
+                                climateOn: effClimate,
+                                defrostOn: effDefrost,
+                                isCooling: isCooling,
+                                isCharging: isCharging,
+                                sentryOn: vehicle.telemetry?.sentryMode == true
+                            )
+                            .allowsHitTesting(false)
+                        }
+                    }
                 } else if let img = store.vehicleImages[vehicle.id] {
                     Image(uiImage: img)
                         .resizable()
@@ -389,6 +414,47 @@ struct OverviewScreen: View {
                 endPoint: .bottom
             )
         )
+    }
+
+    private func setOptimisticPose(frunk: Bool? = nil, trunk: Bool? = nil, climate: Bool? = nil) {
+        optTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.28)) {
+            if let frunk { optFrunkOpen = frunk }
+            if let trunk { optTrunkOpen = trunk }
+            if let climate { optClimateOn = climate }
+        }
+        optTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.28)) {
+                optFrunkOpen = nil
+                optTrunkOpen = nil
+                optClimateOn = nil
+            }
+        }
+    }
+
+    /// Vælger det nøjagtige 3D-render af den koksgrå Model 3 ud fra åbne døre, frunk, bagklap og om laderen sidder i.
+    private func activeTeslaHeroAsset(vehicle: EVVehicle, isPlugged: Bool) -> String {
+        let det = vehicle.telemetry?.details
+        let anyDoor = det?.doorFL == true || det?.doorFR == true || det?.doorRL == true || det?.doorRR == true
+        let frunk = optFrunkOpen ?? (det?.frunkOpen == true)
+        let trunk = optTrunkOpen ?? (det?.trunkOpen == true)
+        let openGroups = (anyDoor ? 1 : 0) + (frunk ? 1 : 0) + (trunk ? 1 : 0)
+
+        if openGroups >= 2 {
+            return "tesla_hero_all_open"
+        }
+        if trunk {
+            return isPlugged ? "tesla_hero_trunk_plugged" : "tesla_hero_trunk"
+        }
+        if frunk {
+            return isPlugged ? "tesla_hero_frunk_plugged" : "tesla_hero_frunk"
+        }
+        if anyDoor {
+            return isPlugged ? "tesla_hero_doors_plugged" : "tesla_hero_doors"
+        }
+        return isPlugged ? "tesla_hero_plugged" : "tesla_hero_unplugged"
     }
 
     private func vehicleTitleLabel(name: String) -> some View {
@@ -515,10 +581,10 @@ struct OverviewScreen: View {
 
     private func teslaFloatingIconRow(vehicle: EVVehicle, isPlugged: Bool, isCharging: Bool) -> some View {
         let locked = vehicle.telemetry?.locked ?? true
-        let climateOn = vehicle.telemetry?.climateOn ?? false
+        let climateOn = optClimateOn ?? (vehicle.telemetry?.climateOn ?? false)
         let defrostOn = vehicle.telemetry?.defrostOn ?? false
-        let frunkOpen = vehicle.telemetry?.details?.frunkOpen == true
-        let trunkOpen = vehicle.telemetry?.details?.trunkOpen == true
+        let frunkOpen = optFrunkOpen ?? (vehicle.telemetry?.details?.frunkOpen == true)
+        let trunkOpen = optTrunkOpen ?? (vehicle.telemetry?.details?.trunkOpen == true)
         let portOpen = vehicle.telemetry?.chargePortOpen == true || vehicle.telemetry?.details?.chargePortOpen == true || isPlugged
 
         return HStack(spacing: 0) {
@@ -563,11 +629,13 @@ struct OverviewScreen: View {
                     .font(.system(size: 20, weight: .medium))
             } action: {
                 armOrRun(key: "climate", label: climateOn ? "Sluk klima" : "Start klima") {
+                    let nextClimate = !climateOn
+                    setOptimisticPose(climate: nextClimate)
                     Task {
                         await store.sendVehicleCommand(
-                            climateOn ? "climate_off" : "climate_on",
+                            nextClimate ? "climate_on" : "climate_off",
                             for: vehicle,
-                            successLabel: climateOn ? "Klima slukket" : "Klima startet"
+                            successLabel: nextClimate ? "Klima startet" : "Klima slukket"
                         )
                     }
                 }
@@ -606,6 +674,7 @@ struct OverviewScreen: View {
                     .frame(width: 25, height: 22)
             } action: {
                 armOrRun(key: "frunk", label: "Åbn frunk") {
+                    setOptimisticPose(frunk: true)
                     Task {
                         await store.sendVehicleCommand(
                             "open_frunk",
@@ -629,6 +698,7 @@ struct OverviewScreen: View {
                     .frame(width: 25, height: 22)
             } action: {
                 armOrRun(key: "trunk", label: trunkOpen ? "Luk bagklap" : "Åbn bagklap") {
+                    setOptimisticPose(trunk: !trunkOpen)
                     Task {
                         await store.sendVehicleCommand(
                             "open_trunk",
@@ -1432,6 +1502,103 @@ struct OverviewScreen: View {
         .frame(maxWidth: .infinity)
         .padding(32)
         .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+// MARK: - Live Tesla Varme-, Afrimnings-, Køle-, Lade- & Sentry-animation på Hero-bilen
+
+private struct TeslaLiveClimateOverlay: View {
+    let climateOn: Bool
+    let defrostOn: Bool
+    let isCooling: Bool
+    let isCharging: Bool
+    let sentryOn: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                let w = size.width
+                let h = size.height
+
+                // 1. Afrimning: varm orange glød på forrude og bagrude (ligesom Teslas opvarmede ruder)
+                if defrostOn {
+                    let pulse = 0.24 + 0.10 * sin(t * 3.4)
+                    let windshieldRect = CGRect(x: w * 0.23, y: h * 0.24, width: w * 0.24, height: h * 0.24)
+                    ctx.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 16))
+                        layer.fill(
+                            Path(ellipseIn: windshieldRect),
+                            with: .color(Color(red: 1.0, green: 0.42, blue: 0.08).opacity(pulse))
+                        )
+                    }
+                }
+
+                // 2. Kabinevarme / køling: 5 bløde, bølgende luftstrømme der stiger op gennem kabinen og glastaget
+                if climateOn || defrostOn {
+                    let streamColor = defrostOn
+                        ? Color(red: 1.0, green: 0.38, blue: 0.08)
+                        : (isCooling ? Color(red: 0.22, green: 0.74, blue: 0.98) : Color(red: 1.0, green: 0.54, blue: 0.16))
+
+                    // Subtil kabineglød under glastaget
+                    let cabinGlow = CGRect(x: w * 0.28, y: h * 0.22, width: w * 0.34, height: h * 0.24)
+                    ctx.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 18))
+                        layer.fill(Path(ellipseIn: cabinGlow), with: .color(streamColor.opacity(0.18)))
+                    }
+
+                    ctx.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 1.8))
+                        for i in 0..<5 {
+                            let fi = Double(i)
+                            let phase = (t * (defrostOn ? 0.85 : 0.62) + fi * 0.21).truncatingRemainder(dividingBy: 1.0)
+                            let alpha = sin(phase * .pi) * (defrostOn ? 0.72 : 0.56)
+                            let baseX = w * (0.31 + fi * 0.062)
+                            let startY = h * 0.44 - CGFloat(phase) * (h * 0.10)
+                            let endY = startY - h * 0.17
+                            let sway1 = CGFloat(sin(t * 2.8 + fi * 1.3)) * 7.0
+                            let sway2 = CGFloat(cos(t * 2.5 + fi * 1.1)) * 7.0
+
+                            var wave = Path()
+                            wave.move(to: CGPoint(x: baseX, y: startY))
+                            wave.addCurve(
+                                to: CGPoint(x: baseX + sway2 * 0.4, y: endY),
+                                control1: CGPoint(x: baseX + sway1, y: startY - h * 0.055),
+                                control2: CGPoint(x: baseX - sway1, y: startY - h * 0.115)
+                            )
+                            layer.stroke(
+                                wave,
+                                with: .color(streamColor.opacity(alpha)),
+                                style: StrokeStyle(lineWidth: defrostOn ? 3.0 : 2.4, lineCap: .round)
+                            )
+                        }
+                    }
+                }
+
+                // 3. Aktiv opladning: pulserende grøn energiglød omkring ladeporten og kablet
+                if isCharging {
+                    let cPulse = 0.16 + 0.14 * (0.5 + 0.5 * sin(t * 3.8))
+                    let portRect = CGRect(x: w * 0.66, y: h * 0.26, width: w * 0.16, height: h * 0.22)
+                    ctx.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 14))
+                        layer.fill(Path(ellipseIn: portRect), with: .color(EVColors.emerald.opacity(cPulse)))
+                    }
+                }
+
+                // 4. Sentry Mode: rolig rød kamera-puls ved bakspejlet i forruden
+                if sentryOn {
+                    let sPulse = 0.35 + 0.55 * (0.5 + 0.5 * sin(t * 3.0))
+                    let dotCenter = CGPoint(x: w * 0.39, y: h * 0.27)
+                    let halo = CGRect(x: dotCenter.x - 10, y: dotCenter.y - 10, width: 20, height: 20)
+                    ctx.drawLayer { layer in
+                        layer.addFilter(.blur(radius: 5))
+                        layer.fill(Path(ellipseIn: halo), with: .color(EVColors.danger.opacity(sPulse * 0.55)))
+                    }
+                    let core = CGRect(x: dotCenter.x - 2.6, y: dotCenter.y - 2.6, width: 5.2, height: 5.2)
+                    ctx.fill(Path(ellipseIn: core), with: .color(EVColors.danger.opacity(0.75 + sPulse * 0.25)))
+                }
+            }
+        }
     }
 }
 

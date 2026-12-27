@@ -1,11 +1,15 @@
 import SwiftUI
 import MapKit
 
-/// Ægte Apple MapKit-kort med bilens live GPS-position, aktiv kørerute og offentlige ladestandere.
+/// Ægte Apple MapKit-ladekort med bilens live GPS-position, aktiv kørerute og alle danske AFIR-ladestandere + Tesla Superchargers med live kr/kWh-priser.
 struct MapScreen: View {
     let store: EVStore
 
     @State private var camera: MapCameraPosition = .automatic
+    @State private var visibleCenter: CLLocationCoordinate2D?
+    @State private var visibleSpanLat: Double = 0.16
+    @State private var lastFetchedCenter: CLLocationCoordinate2D?
+    @State private var mapMovedNeedsFetch = false
     @State private var fastOnly = false
     @State private var searchText = ""
     @State private var selectedStation: EVMapStation?
@@ -44,7 +48,8 @@ struct MapScreen: View {
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 5)
                                 .foregroundStyle(.white)
-                                .background(EVColors.emerald, in: Capsule())
+                                .background(Color.black.opacity(0.88), in: Capsule())
+                                .overlay(Capsule().strokeBorder(EVColors.emerald, lineWidth: 1.6))
                                 .shadow(radius: 6)
 
                                 Image(systemName: "arrowtriangle.down.fill")
@@ -65,21 +70,21 @@ struct MapScreen: View {
                             Button {
                                 selectedStation = st
                             } label: {
-                                let isFast = (st.maxKw ?? 0) >= 100
-                                HStack(spacing: 3) {
-                                    Image(systemName: "ev.charger.fill")
-                                        .font(.system(size: 11, weight: .bold))
-                                    if let kw = st.maxKw, kw > 0 {
-                                        Text("\(Int(kw.rounded()))")
-                                            .font(.system(size: 10, weight: .bold))
-                                    }
-                                }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 5)
-                                .foregroundStyle(.white)
-                                .background(isFast ? EVColors.cyan : EVColors.amber, in: Capsule())
-                                .shadow(radius: 3)
+                                stationPin(st)
                             }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .onMapCameraChange(frequency: .onEnd) { context in
+                    let newCenter = context.region.center
+                    visibleCenter = newCenter
+                    visibleSpanLat = context.region.span.latitudeDelta
+                    if let prev = lastFetchedCenter {
+                        let distKm = hypot((newCenter.latitude - prev.latitude) * 111.0,
+                                           (newCenter.longitude - prev.longitude) * 62.0)
+                        if distKm > 3.5 {
+                            mapMovedNeedsFetch = true
                         }
                     }
                 }
@@ -90,7 +95,66 @@ struct MapScreen: View {
                 }
                 .ignoresSafeArea(edges: .top)
 
+                // Top-overlay: antal ladestandere + "Søg i dette område" når kortet flyttes
+                VStack {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            if isLoadingChargers {
+                                ProgressView()
+                                    .scaleEffect(0.75)
+                            } else {
+                                Image(systemName: "bolt.circle.fill")
+                                    .foregroundStyle(EVColors.emerald)
+                            }
+                            Text("\(store.mapStations.count) ladestandere")
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .shadow(radius: 4)
+
+                        if mapMovedNeedsFetch {
+                            Button {
+                                Task { await loadChargersAtVisibleRegion() }
+                            } label: {
+                                Label("Søg her", systemImage: "arrow.clockwise")
+                                    .font(.caption.weight(.bold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .foregroundStyle(.white)
+                                    .background(EVColors.emerald, in: Capsule())
+                                    .shadow(radius: 4)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    Spacer()
+                }
+
                 VStack(spacing: 10) {
+                    if let err = store.mapError, store.mapStations.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(EVColors.amber)
+                            Text(err)
+                                .font(.caption)
+                                .lineLimit(2)
+                            Spacer()
+                            Button("Prøv igen") {
+                                Task { await loadChargersAtVisibleRegion() }
+                            }
+                            .font(.caption.weight(.bold))
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                    }
+
                     if let st = selectedStation {
                         stationCard(st)
                     }
@@ -101,73 +165,120 @@ struct MapScreen: View {
             .navigationTitle("Kort & Ladere")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                centerOnVehicle()
-                Task { await loadNearbyChargers() }
+                if visibleCenter == nil {
+                    centerOnVehicle()
+                }
+                Task { await loadChargersAtVisibleRegion() }
             }
         }
     }
 
-    private var bottomControls: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                    TextField("Søg ladestander eller by...", text: $searchText)
-                        .submitLabel(.search)
-                        .onSubmit { Task { await loadNearbyChargers() } }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    private func stationPin(_ st: EVMapStation) -> some View {
+        let isSC = st.kind == "supercharger" || st.operatorName?.lowercased() == "tesla"
+        let isUltraFast = (st.maxKw ?? 0) >= 100 || st.fast
+        let isSelected = selectedStation?.id == st.id
+        let pinColor: Color = isSC ? EVColors.danger : (isUltraFast ? EVColors.cyan : EVColors.emerald)
 
-                Button {
-                    fastOnly.toggle()
-                    Task { await loadNearbyChargers() }
-                } label: {
-                    Label("Lyn", systemImage: "bolt.fill")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .foregroundStyle(fastOnly ? .white : .primary)
-                        .background(fastOnly ? AnyShapeStyle(EVColors.cyan) : AnyShapeStyle(.ultraThinMaterial), in: RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    centerOnVehicle()
-                    Task { await loadNearbyChargers() }
-                } label: {
-                    Group {
-                        if isLoadingChargers {
-                            ProgressView()
-                        } else {
-                            Image(systemName: "location.fill")
-                        }
-                    }
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                }
-                .buttonStyle(.plain)
+        return HStack(spacing: 3.5) {
+            Image(systemName: isSC ? "bolt.fill" : "ev.charger.fill")
+                .font(.system(size: 10.5, weight: .bold))
+            if let kw = st.maxKw, kw > 0 {
+                Text("\(Int(kw.rounded()))")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .monospacedDigit()
             }
+            if let pr = st.price {
+                Text(String(format: "%.2f", pr).replacingOccurrences(of: ".", with: ","))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 3.5)
+                    .padding(.vertical, 1)
+                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4.5)
+        .foregroundStyle(.white)
+        .background(pinColor, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(Color.white.opacity(isSelected ? 1.0 : 0.8), lineWidth: isSelected ? 2.2 : 1)
+        )
+        .scaleEffect(isSelected ? 1.18 : 1.0)
+        .shadow(radius: isSelected ? 6 : 3)
+    }
+
+    private var bottomControls: some View {
+        HStack(spacing: 8) {
+            HStack {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Søg by, operatør eller lader…", text: $searchText)
+                    .submitLabel(.search)
+                    .onSubmit { Task { await runSearch() } }
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                        Task { await loadChargersAtVisibleRegion() }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+
+            Button {
+                fastOnly.toggle()
+                Task { await loadChargersAtVisibleRegion() }
+            } label: {
+                Label("Lyn", systemImage: "bolt.fill")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .foregroundStyle(fastOnly ? .white : .primary)
+                    .background(fastOnly ? AnyShapeStyle(EVColors.cyan) : AnyShapeStyle(.ultraThinMaterial), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                centerOnVehicle()
+                Task { await loadChargersAtVisibleRegion() }
+            } label: {
+                Group {
+                    if isLoadingChargers {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "location.fill")
+                    }
+                }
+                .frame(width: 40, height: 40)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
         }
     }
 
     private func stationCard(_ st: EVMapStation) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let currency = store.state?.currency ?? "DKK"
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(st.name)
                         .font(.headline)
-                    if let op = st.operatorName, !op.isEmpty {
-                        Text(op)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(EVColors.cyan)
-                    }
-                    if let addr = st.address, !addr.isEmpty {
-                        Text(addr)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        if let op = st.operatorName, !op.isEmpty {
+                            Text(op)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(st.kind == "supercharger" ? EVColors.danger : EVColors.cyan)
+                        }
+                        if let dist = st.distanceKm {
+                            Text("· \(EVFormat.oneDecimal(dist)) km")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
                 Spacer()
@@ -178,20 +289,33 @@ struct MapScreen: View {
             }
 
             HStack(spacing: 12) {
-                if let kw = st.maxKw {
+                if let kw = st.maxKw, kw > 0 {
                     Label("Op til \(Int(kw.rounded())) kW", systemImage: "bolt.fill")
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(EVColors.cyan)
+                }
+                if let pr = st.price {
+                    Label(EVFormat.price(pr, currency: currency), systemImage: "tag.fill")
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(EVColors.emerald)
                 }
-                if let cnt = st.connectors {
+                if let cnt = st.connectors, cnt > 0 {
                     Label("\(cnt) udtag", systemImage: "ev.plug.dc.ccs2")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack {
+                if !st.plugs.isEmpty {
+                    Text(st.plugs.joined(separator: " · "))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
                     let item: MKMapItem
-                    #if compiler(>=6.2) // MKMapItem(location:address:) findes først i Xcode 26-SDK'et
+                    #if compiler(>=6.2)
                     if #available(iOS 26.0, *) {
                         item = MKMapItem(location: CLLocation(latitude: st.lat, longitude: st.lon), address: nil)
                     } else {
@@ -207,8 +331,8 @@ struct MapScreen: View {
                 } label: {
                     Label("Navigér", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                         .font(.caption.weight(.bold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
                         .foregroundStyle(.white)
                         .background(EVColors.emerald, in: Capsule())
                 }
@@ -220,13 +344,40 @@ struct MapScreen: View {
 
     private func centerOnVehicle() {
         let center = vehicleCoord ?? CLLocationCoordinate2D(latitude: 56.15, longitude: 10.20)
-        camera = .region(MKCoordinateRegion(center: center, span: MKCoordinateSpan(latitudeDelta: 0.14, longitudeDelta: 0.14)))
+        visibleCenter = center
+        visibleSpanLat = 0.16
+        camera = .region(MKCoordinateRegion(center: center, span: MKCoordinateSpan(latitudeDelta: 0.16, longitudeDelta: 0.16)))
     }
 
-    private func loadNearbyChargers() async {
+    private func currentRadiusKm() -> Int {
+        let est = Int((visibleSpanLat * 111.0 * 0.75).rounded())
+        return min(150, max(15, est))
+    }
+
+    private func loadChargersAtVisibleRegion() async {
         isLoadingChargers = true
         defer { isLoadingChargers = false }
-        let c = vehicleCoord ?? CLLocationCoordinate2D(latitude: 56.15, longitude: 10.20)
-        await store.refreshMapChargers(lat: c.latitude, lon: c.longitude, radiusKm: 30, fastOnly: fastOnly, query: searchText)
+        let c = visibleCenter ?? vehicleCoord ?? CLLocationCoordinate2D(latitude: 56.15, longitude: 10.20)
+        let rad = currentRadiusKm()
+        if let res = await store.refreshMapChargers(lat: c.latitude, lon: c.longitude, radiusKm: rad, fastOnly: fastOnly, query: searchText) {
+            lastFetchedCenter = c
+            mapMovedNeedsFetch = false
+            if let rLat = res.centerLat, let rLon = res.centerLon, res.resolvedPlace != nil,
+               abs(rLat - c.latitude) > 0.01 || abs(rLon - c.longitude) > 0.01 {
+                let target = CLLocationCoordinate2D(latitude: rLat, longitude: rLon)
+                visibleCenter = target
+                lastFetchedCenter = target
+                camera = .region(MKCoordinateRegion(center: target, span: MKCoordinateSpan(latitudeDelta: 0.14, longitudeDelta: 0.14)))
+            }
+        }
+    }
+
+    private func runSearch() async {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            await loadChargersAtVisibleRegion()
+            return
+        }
+        await loadChargersAtVisibleRegion()
     }
 }
