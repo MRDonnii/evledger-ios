@@ -310,6 +310,13 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
     let tpmsFR: Double?
     let tpmsRL: Double?
     let tpmsRR: Double?
+    let chargingAmps: Int?
+    let chargingAmpsMax: Int?
+    let chargeEnergyAdded: Double?
+    let preconditioning: Bool?
+    let valetMode: Bool?
+    let speedLimitActive: Bool?
+    let speedLimitKmh: Double?
 
     enum CodingKeys: String, CodingKey {
         case doorFL = "door_fl"
@@ -332,6 +339,13 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
         case tpmsFR = "tpms_fr"
         case tpmsRL = "tpms_rl"
         case tpmsRR = "tpms_rr"
+        case chargingAmps = "charging_amps"
+        case chargingAmpsMax = "charging_amps_max"
+        case chargeEnergyAdded = "charge_energy_added"
+        case preconditioning
+        case valetMode = "valet_mode"
+        case speedLimitActive = "speed_limit_active"
+        case speedLimitKmh = "speed_limit_kmh"
     }
 
     init(from decoder: Decoder) throws {
@@ -356,6 +370,13 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
         tpmsFR = c.decodeLossyDouble(forKey: .tpmsFR)
         tpmsRL = c.decodeLossyDouble(forKey: .tpmsRL)
         tpmsRR = c.decodeLossyDouble(forKey: .tpmsRR)
+        chargingAmps = c.decodeLossyInt(forKey: .chargingAmps)
+        chargingAmpsMax = c.decodeLossyInt(forKey: .chargingAmpsMax)
+        chargeEnergyAdded = c.decodeLossyDouble(forKey: .chargeEnergyAdded)
+        preconditioning = c.decodeLossyBool(forKey: .preconditioning)
+        valetMode = c.decodeLossyBool(forKey: .valetMode)
+        speedLimitActive = c.decodeLossyBool(forKey: .speedLimitActive)
+        speedLimitKmh = c.decodeLossyDouble(forKey: .speedLimitKmh)
     }
 
     var isLatchEngaged: Bool {

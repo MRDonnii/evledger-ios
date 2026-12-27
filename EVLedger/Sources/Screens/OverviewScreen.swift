@@ -12,9 +12,13 @@ struct OverviewScreen: View {
     @State private var showChargeLimitSheet = false
     @State private var showClimateTempSheet = false
     @State private var showMoreControlsSheet = false
+    @State private var showSecuritySheet = false
+    @State private var showServiceSheet = false
     @State private var showGuestSheet = false
     @State private var showUnpluggedControls = false
     @State private var showBatteryInKm = false
+    @State private var inlineLimitDraft: Double?
+    @State private var inlineAmpsDraft: Int?
     @State private var selectedPriceSlot: EVPriceSlot?
     @State private var armedKey: String?
     @State private var armedLabel: String?
@@ -34,11 +38,26 @@ struct OverviewScreen: View {
             ZStack {
                 showroomBase.ignoresSafeArea()
 
+                // Diskret dæmpet Tesla-baggrund når man scroller ned i menulisten (1:1 som i IMG_3338)
+                if let bgVeh = store.activeVehicle, bgVeh.isTeslaVehicle {
+                    let bgCharger = store.activeCharger
+                    let bgPlugged = bgVeh.isEffectivelyPlugged || (bgCharger?.activeVehicleID == bgVeh.id && bgCharger?.isPlugged == true)
+                    Image(activeTeslaHeroAsset(vehicle: bgVeh, isPlugged: bgPlugged))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity)
+                        .opacity(0.13)
+                        .offset(y: -70)
+                        .allowsHitTesting(false)
+                }
+
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
                         if let vehicle = store.activeVehicle {
                             let charger = store.activeCharger
                             let activity = vehicle.activity(charger: charger)
+                            let guestOnChg = store.state?.guest?.active == true && store.state?.guest?.chargerID == charger?.id
+                            let isPluggedNow = vehicle.isEffectivelyPlugged || (!guestOnChg && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
 
                             // Top: Ægte mørkt Tesla-app showroom med live ladestander når bilen er sat til
                             teslaShowroomTop(vehicle: vehicle, charger: charger, activity: activity)
@@ -50,6 +69,11 @@ struct OverviewScreen: View {
 
                                 if let guest = store.state?.guest, guest.active {
                                     activeGuestCard(guest: guest)
+                                }
+
+                                // Originalt Tesla Opladnings-kort direkte under ikonrækken når bilen er sat til lader (1:1 som IMG_3337)
+                                if isPluggedNow {
+                                    teslaInlineChargingCard(vehicle: vehicle, charger: charger)
                                 }
 
                                 // Versionsnoter / Softwareversion-kort (1:1 som i Tesla-appen)
@@ -139,6 +163,16 @@ struct OverviewScreen: View {
             }
             .sheet(isPresented: $showGuestSheet) {
                 GuestChargeSheet(store: store)
+            }
+            .sheet(isPresented: $showSecuritySheet) {
+                if let v = store.activeVehicle {
+                    TeslaSecuritySheet(store: store, vehicle: v)
+                }
+            }
+            .sheet(isPresented: $showServiceSheet) {
+                if let v = store.activeVehicle {
+                    TeslaServiceSheet(store: store, vehicle: v)
+                }
             }
         }
     }
@@ -781,7 +815,181 @@ struct OverviewScreen: View {
         .accessibilityLabel(accessibility)
     }
 
-    // MARK: - Versionsnoter & Originale Tesla-menurækker
+    // MARK: - Originalt Inline Tesla Opladnings-kort (IMG_3337) + Versionsnoter & Menurækker (IMG_3338)
+
+    private func teslaInlineChargingCard(vehicle: EVVehicle, charger: EVCharger?) -> some View {
+        let serverLimit = Double(Int((vehicle.telemetry?.chargeLimitSoc ?? vehicle.targetSoc).rounded()))
+        let limitBinding = Binding<Double>(
+            get: { inlineLimitDraft ?? serverLimit },
+            set: { inlineLimitDraft = $0 }
+        )
+        let currentLimitInt = Int((inlineLimitDraft ?? serverLimit).rounded())
+        let maxAmps = max(6, vehicle.telemetry?.details?.chargingAmpsMax ?? Int((charger?.maxCurrent ?? 16).rounded()))
+        let currentAmps = inlineAmpsDraft ?? vehicle.telemetry?.details?.chargingAmps ?? maxAmps
+        let liveKw = max(vehicle.telemetry?.chargerPowerKw ?? 0, (charger?.powerW ?? 0) / 1000.0)
+        let isCharging = vehicle.charging || charger?.state == "charging" || liveKw > 0.35
+
+        let statusText: String = {
+            if isCharging {
+                return liveKw >= 0.2 ? "Lader · \(EVFormat.kw(liveKw))" : "Lader nu"
+            }
+            if vehicle.displaySoc >= max(1, currentLimitInt - 1) || charger?.status == "target_reached" {
+                return "Opladning fuldført"
+            }
+            if let next = EVJSON.parseDate(vehicle.nextStart), !vehicle.blocks.isEmpty {
+                return "Starter kl. \(EVFormat.time(next))"
+            }
+            return "Tilsluttet"
+        }()
+
+        let addedKwhVal = vehicle.telemetry?.details?.chargeEnergyAdded ?? vehicle.chargeReport?.kwh ?? 0
+        let unlockArmed = armedKey == "inline_unlock_port"
+        let prepArmed = armedKey == "inline_precondition"
+
+        return VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text("Opladningsgrænse: \(currentLimitInt)%")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .monospacedDigit()
+                        Text("·")
+                            .foregroundStyle(Color(white: 0.5))
+                        Text(statusText)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(isCharging ? EVColors.emerald : Color(white: 0.58))
+                            .lineLimit(1)
+                    }
+
+                    if addedKwhVal >= 0.1 {
+                        Text("\(Int(addedKwhVal.rounded())) kWh tilføjet under sidste opladning")
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(Color(white: 0.55))
+                    }
+                }
+
+                // Direkte grøn Tesla ladegrænse-slider (50–100 %)
+                Slider(value: limitBinding, in: 50...100, step: 1) { editing in
+                    if !editing, let draft = inlineLimitDraft {
+                        let pct = Int(draft.rounded())
+                        Task {
+                            await store.sendVehicleCommand(
+                                "set_charge_limit",
+                                params: ["percent": pct],
+                                for: vehicle,
+                                successLabel: "Opladningsgrænse sat til \(pct)%"
+                            )
+                            inlineLimitDraft = nil
+                        }
+                    }
+                }
+                .tint(Color(red: 0.13, green: 0.78, blue: 0.36))
+
+                // <  16 A  > Tesla Ampere-vælger
+                HStack {
+                    Button {
+                        let next = max(5, currentAmps - 1)
+                        inlineAmpsDraft = next
+                        Task {
+                            await store.sendVehicleCommand(
+                                "set_charging_amps",
+                                params: ["amps": next],
+                                for: vehicle,
+                                successLabel: "Ladestrøm sat til \(next) A"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(currentAmps > 5 ? Color(white: 0.68) : Color(white: 0.28))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentAmps <= 5 || store.isBusyCommand)
+
+                    Spacer()
+
+                    Text("\(currentAmps) A")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+
+                    Spacer()
+
+                    Button {
+                        let next = min(maxAmps, currentAmps + 1)
+                        inlineAmpsDraft = next
+                        Task {
+                            await store.sendVehicleCommand(
+                                "set_charging_amps",
+                                params: ["amps": next],
+                                for: vehicle,
+                                successLabel: "Ladestrøm sat til \(next) A"
+                            )
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(currentAmps < maxAmps ? Color(white: 0.68) : Color(white: 0.28))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(currentAmps >= maxAmps || store.isBusyCommand)
+                }
+                .padding(.horizontal, 4)
+                .background(Color(white: 0.19), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            .padding(16)
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            // Lås ladeport op / Stop opladning (med 2-trins 5s bekræftelse)
+            Button {
+                let title = isCharging ? "Stop opladning" : "Lås ladeport op"
+                armOrRun(key: "inline_unlock_port", label: title) {
+                    Task {
+                        await store.sendVehicleCommand(
+                            isCharging ? "charge_stop" : "open_charge_port",
+                            for: vehicle,
+                            successLabel: isCharging ? "Opladning stoppet" : "Ladeport låst op"
+                        )
+                    }
+                }
+            } label: {
+                Text(unlockArmed ? "Bekræft (\(armedSeconds)s)" : (isCharging ? "Stop opladning" : "Lås ladeport op"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(unlockArmed ? EVColors.amber : Color(white: 0.65))
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Divider().overlay(Color.white.opacity(0.08))
+
+            // Klargør batteri / kabine (med 2-trins 5s bekræftelse)
+            Button {
+                armOrRun(key: "inline_precondition", label: "Klargør bil og batteri") {
+                    setOptimisticPose(climate: true)
+                    Task {
+                        await store.sendVehicleCommand(
+                            "climate_on",
+                            for: vehicle,
+                            successLabel: "Klargøring af bil og batteri startet"
+                        )
+                    }
+                }
+            } label: {
+                Text(prepArmed ? "Bekræft klargøring (\(armedSeconds)s)" : "Klargør til hurtig opladning")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(prepArmed ? EVColors.amber : Color(white: 0.65))
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .background(cardSurface.opacity(0.94), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
     private func softwareVersionCard(version: String) -> some View {
         Button {
@@ -819,17 +1027,15 @@ struct OverviewScreen: View {
     private func teslaMenuSection(vehicle: EVVehicle, charger: EVCharger?) -> some View {
         let locked = vehicle.telemetry?.locked ?? true
         let sentry = vehicle.telemetry?.sentryMode == true
-        let inside = vehicle.telemetry?.insideTempC.map { "Kabine \(Int($0.rounded()))°" }
-        let outside = vehicle.telemetry?.outsideTempC.map { "Ude \(Int($0.rounded()))°" }
+        let climateActive = optClimateOn ?? (vehicle.telemetry?.climateOn == true)
+        let insideTxt = vehicle.telemetry?.insideTempC.map { "Interiør \(Int($0.rounded()))°C" }
         let climateSub = [
-            vehicle.telemetry?.climateOn == true ? "Tændt" : nil,
-            inside,
-            outside,
+            climateActive ? "Tændt" : nil,
+            insideTxt,
         ].compactMap { $0 }.joined(separator: " · ")
 
         let locParts: [String] = [
-            vehicle.telemetry?.locationName ?? (vehicle.telemetry?.isHome == true ? "Hjemme" : nil),
-            vehicle.telemetry?.odometerKm.flatMap { $0 > 0 ? EVFormat.km($0) : nil },
+            vehicle.telemetry?.locationName ?? (vehicle.telemetry?.isHome == true ? "Hjemme · I nærheden" : nil),
         ].compactMap { $0 }
 
         let currentMode = EVChargeMode(rawValue: vehicle.chargeMode) ?? .smart
@@ -842,11 +1048,23 @@ struct OverviewScreen: View {
             ? "Engangstur aktiv · Mål \(Int((vehicle.oneTimeTargetSoc ?? 100).rounded()))%"
             : "Klar senest kl. \(vehicle.readyBy)\(vehicle.weekPlanEnabled ? " · Ugeplan" : "")"
 
+        let det = vehicle.telemetry?.details
+        let securitySub = [
+            sentry ? "Sentry aktiv" : "Sentry fra",
+            det?.valetMode == true ? "Valet aktiv" : nil,
+            det?.speedLimitActive == true ? "Hastighedslås" : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+
+        let serviceSub = [
+            det?.tpmsFL.map { String(format: "Dæk %.1f bar", $0).replacingOccurrences(of: ".", with: ",") },
+            vehicle.telemetry?.odometerKm.flatMap { $0 > 0 ? EVFormat.km($0) : nil },
+        ].compactMap { $0 }.joined(separator: " · ")
+
         return VStack(spacing: 2) {
             teslaMenuRow(
                 icon: "car.fill",
                 title: "Betjening",
-                subtitle: "\(locked ? "Låst" : "Ulåst")\(sentry ? " · Sentry aktiv" : "")"
+                subtitle: locked ? nil : "Ulåst"
             ) {
                 showMoreControlsSheet = true
             }
@@ -855,7 +1073,7 @@ struct OverviewScreen: View {
                 icon: "fan.fill",
                 title: "Klima",
                 subtitle: climateSub.isEmpty ? nil : climateSub,
-                iconTint: vehicle.telemetry?.climateOn == true ? EVColors.cyan : nil
+                iconTint: climateActive ? EVColors.cyan : nil
             ) {
                 showClimateTempSheet = true
             }
@@ -863,7 +1081,7 @@ struct OverviewScreen: View {
             teslaMenuRow(
                 icon: "location.north.fill",
                 title: "Placering",
-                subtitle: locParts.isEmpty ? "Se kort og ladestandere" : locParts.joined(separator: " · ")
+                subtitle: locParts.isEmpty ? "Kort & offentlige ladestandere" : locParts.joined(separator: " · ")
             ) {
                 store.selectedTab = .map
             }
@@ -883,6 +1101,23 @@ struct OverviewScreen: View {
                 subtitle: scheduleSub
             ) {
                 showPlanSheet = true
+            }
+
+            teslaMenuRow(
+                icon: "checkmark.shield.fill",
+                title: "Sikkerhed og førere",
+                subtitle: securitySub,
+                iconTint: sentry ? EVColors.danger : nil
+            ) {
+                showSecuritySheet = true
+            }
+
+            teslaMenuRow(
+                icon: "wrench.and.screwdriver.fill",
+                title: "Service",
+                subtitle: serviceSub.isEmpty ? "Dæktryk & sundhedstjek" : serviceSub
+            ) {
+                showServiceSheet = true
             }
         }
         .padding(.vertical, 4)
@@ -2286,6 +2521,182 @@ struct MoreControlsSheet: View {
             )
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Sikkerhed & Service Sheets (IMG_3338)
+
+struct TeslaSecuritySheet: View {
+    let store: EVStore
+    let vehicle: EVVehicle
+    @Environment(\.dismiss) private var dismiss
+    @State private var armedKey: String?
+    @State private var armedSeconds: Int = 0
+    @State private var armedTask: Task<Void, Never>?
+
+    private func armOrRun(key: String, action: @escaping () -> Void) {
+        if armedKey == key {
+            armedTask?.cancel()
+            armedKey = nil
+            armedSeconds = 0
+            action()
+            return
+        }
+        armedTask?.cancel()
+        armedKey = key
+        armedSeconds = 5
+        armedTask = Task { @MainActor in
+            for sec in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedKey == key else { return }
+                if sec == 0 {
+                    armedKey = nil
+                    armedSeconds = 0
+                } else {
+                    armedSeconds = sec
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let sentryOn = vehicle.telemetry?.sentryMode == true
+        let valetOn = vehicle.telemetry?.details?.valetMode == true
+        let speedLim = vehicle.telemetry?.details?.speedLimitActive == true
+
+        NavigationStack {
+            List {
+                Section("Overvågning & adgang (2-trins bekræftelse)") {
+                    Button {
+                        armOrRun(key: "sec_sentry") {
+                            Task {
+                                await store.sendVehicleCommand(
+                                    sentryOn ? "sentry_off" : "sentry_on",
+                                    for: vehicle,
+                                    successLabel: sentryOn ? "Sentry Mode slukket" : "Sentry Mode aktiveret"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label("Sentry Mode", systemImage: "record.circle")
+                                .foregroundStyle(sentryOn ? EVColors.danger : .primary)
+                            Spacer()
+                            Text(armedKey == "sec_sentry" ? "Bekræft (\(armedSeconds)s)" : (sentryOn ? "Aktiv" : "Fra"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(armedKey == "sec_sentry" ? EVColors.amber : .secondary)
+                        }
+                    }
+
+                    Button {
+                        armOrRun(key: "sec_valet") {
+                            Task {
+                                await store.sendVehicleCommand(
+                                    "set_valet",
+                                    params: ["on": !valetOn],
+                                    for: vehicle,
+                                    successLabel: valetOn ? "Valet Mode slået fra" : "Valet Mode aktiveret"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label("Valet Mode", systemImage: "key.fill")
+                            Spacer()
+                            Text(armedKey == "sec_valet" ? "Bekræft (\(armedSeconds)s)" : (valetOn ? "Aktiv" : "Fra"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(armedKey == "sec_valet" ? EVColors.amber : .secondary)
+                        }
+                    }
+
+                    Button {
+                        armOrRun(key: "sec_speed") {
+                            Task {
+                                await store.sendVehicleCommand(
+                                    speedLim ? "deactivate_speed_limit" : "activate_speed_limit",
+                                    for: vehicle,
+                                    successLabel: speedLim ? "Hastighedsgrænse slået fra" : "Hastighedsgrænse aktiveret"
+                                )
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Label("Hastighedsgrænse", systemImage: "speedometer")
+                            Spacer()
+                            Text(armedKey == "sec_speed" ? "Bekræft (\(armedSeconds)s)" : (speedLim ? "Aktiv" : "Fra"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(armedKey == "sec_speed" ? EVColors.amber : .secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Sikkerhed og førere")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
+struct TeslaServiceSheet: View {
+    let store: EVStore
+    let vehicle: EVVehicle
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let det = vehicle.telemetry?.details
+        NavigationStack {
+            List {
+                Section("Dæktryk (TPMS)") {
+                    tpmsRow("Forhjul venstre", det?.tpmsFL)
+                    tpmsRow("Forhjul højre", det?.tpmsFR)
+                    tpmsRow("Baghjul venstre", det?.tpmsRL)
+                    tpmsRow("Baghjul højre", det?.tpmsRR)
+                }
+
+                Section("Biloplysninger") {
+                    if let odo = vehicle.telemetry?.odometerKm, odo > 0 {
+                        LabeledContent("Kilometerstand", value: EVFormat.km(odo))
+                    }
+                    if let ver = det?.carVersion, !ver.isEmpty {
+                        LabeledContent("Softwareversion", value: ver)
+                    }
+                    LabeledContent("Batterikemi", value: "\(vehicle.chemistry.uppercased()) · \(EVFormat.oneDecimal(vehicle.capacityKwh)) kWh")
+                }
+
+                if !store.checks.isEmpty {
+                    Section("EV Ledger Sundhedstjek") {
+                        ForEach(store.checks) { ck in
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(ck.title).font(.subheadline.weight(.semibold))
+                                if let d = ck.detail, !d.isEmpty {
+                                    Text(d).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Service")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Luk") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func tpmsRow(_ title: String, _ bar: Double?) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text(bar != nil ? String(format: "%.2f bar", bar!).replacingOccurrences(of: ".", with: ",") : "Ikke målt endnu")
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle((bar ?? 2.9) < 2.5 ? EVColors.amber : EVColors.emerald)
+        }
     }
 }
 
