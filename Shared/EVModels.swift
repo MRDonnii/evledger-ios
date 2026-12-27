@@ -995,6 +995,18 @@ struct EVPricesResponse: Codable, Sendable {
         forecast = (try? c.decodeIfPresent([EVPriceSlot].self, forKey: .forecast)) ?? []
     }
 
+    /// Prisen på præcis det tidspunkt (kvarter eller time). En rigtig pris går forud for et skøn.
+    func price(at date: Date) -> Double? {
+        for list in [slots, forecast] {
+            let match = list.filter { slot in
+                guard let s = slot.startDate, s <= date else { return false }
+                return date < (slot.endDate ?? s.addingTimeInterval(900))
+            }.max { ($0.startDate ?? .distantPast) < ($1.startDate ?? .distantPast) }
+            if let match { return match.price }
+        }
+        return nil
+    }
+
     /// Samler kvarter-slots til 1-times gennemsnit til pæne søjlegrafer i app og widgets.
     func hourlySlots(from now: Date = Date(), hours: Int = 24) -> [EVPriceSlot] {
         let cal = Calendar.current
@@ -1341,6 +1353,19 @@ struct EVWidgetSnapshot: Codable, Sendable {
 enum EVFormat {
     private static let dkLocale = Locale(identifier: "da_DK")
 
+    /// Hvornår gamle tal er fra: "set kl. 08:15", "set i går 08:15" eller "set 24. dec. 08:15"
+    static func seen(_ date: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: now)).day ?? 0
+        if days == 0 { return "set kl. \(time(date))" }
+        if days == 1 { return "set i går \(time(date))" }
+        return "set \(date.formatted(.dateTime.day().month(.abbreviated).locale(dkLocale))) \(time(date))"
+    }
+    static func seenCapital(_ date: Date, now: Date = Date()) -> String {
+        let text = seen(date, now: now)
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
     static func price(_ value: Double, currency: String = "DKK") -> String {
         let nf = NumberFormatter()
         nf.locale = dkLocale
@@ -1403,6 +1428,13 @@ enum EVFormat {
         let df = DateFormatter()
         df.locale = dkLocale
         df.dateFormat = "HH:mm"
+        return df.string(from: date)
+    }
+
+    static func hour(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = dkLocale
+        df.dateFormat = "HH"
         return df.string(from: date)
     }
 

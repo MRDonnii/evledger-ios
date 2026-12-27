@@ -126,6 +126,7 @@ final class EVStore {
         isConfigured = EVSharedSettings.isConfigured
         consumePendingTab()
         guard isConfigured else { return }
+        EVSharedSettings.mirrorExistingWidgetSettings()
         Task { await connectAndRefresh(full: true) }
     }
 
@@ -181,6 +182,7 @@ final class EVStore {
             let pr = await prTask
             let ck = await ckTask
 
+            guard client === activeClient, EVSharedSettings.isConfigured else { return }
             self.state = st
             if let pr { self.prices = pr }
             if let ck { self.checks = ck }
@@ -199,6 +201,7 @@ final class EVStore {
             )
             EVWidgetStore.save(snap)
             WidgetCenter.shared.reloadAllTimelines()
+            syncChargeActivity(st)
 
             Task { await self.loadVehicleImages(for: st.sortedVehicles, using: client) }
 
@@ -270,7 +273,7 @@ final class EVStore {
             if let apiKey, !apiKey.isEmpty {
                 req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             } else if let sessionToken, !sessionToken.isEmpty {
-                req.setValue("evledger_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+                req.setValue("evledger_session=\(sessionToken); evledger_v2_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
             }
             while !Task.isCancelled {
                 do {
@@ -289,6 +292,28 @@ final class EVStore {
                     try? await Task.sleep(for: .seconds(6))
                 }
             }
+        }
+    }
+
+    /// Ladning på låseskærmen og i Dynamic Island. Nye visninger må kun startes, mens appen er fremme.
+    private func syncChargeActivity(_ st: EVState) {
+        guard isConfigured else { return }
+        let isActive = UIApplication.shared.applicationState == .active
+        Task { await ChargeActivityController.shared.sync(st, canStart: isActive) }
+    }
+
+    func setWidgetDesign(_ design: EVWidgetDesign) {
+        EVSharedSettings.widgetDesign = design
+        WidgetCenter.shared.reloadAllTimelines()
+        Task { await refreshData(full: false) }
+    }
+
+    func setLiveActivityEnabled(_ enabled: Bool) {
+        EVSharedSettings.liveActivityEnabled = enabled
+        if enabled {
+            Task { await refreshData(full: false) }
+        } else {
+            Task { await ChargeActivityController.shared.endAll() }
         }
     }
 
@@ -447,7 +472,9 @@ final class EVStore {
 
     func signOut() {
         stopLiveStreams()
+        Task { await ChargeActivityController.shared.endAll() }
         EVKeychain.clearAll()
+        EVWidgetStore.clear()
         EVSharedSettings.onboardingDone = false
         state = nil
         prices = nil

@@ -1,4 +1,6 @@
 build/
+.local.env
+project.local.yml
 EVLedger.xcodeproj/
 .DS_Store
 *.xcuserdatad

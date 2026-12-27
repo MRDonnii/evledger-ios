@@ -322,6 +322,10 @@ enum EVWidgetStore {
         }
     }
 
+    static func clear() {
+        try? FileManager.default.removeItem(at: snapshotFile)
+    }
+
     static func loadCached() -> EVWidgetSnapshot? {
         guard let data = try? Data(contentsOf: snapshotFile) else { return nil }
         let dec = JSONDecoder()
@@ -342,7 +346,7 @@ enum EVWidgetStore {
         case .outside:
             if !outside.isEmpty { candidates.append((outside, "Udefra", timeout)) }
         case .auto:
-            if let last = EVSharedSettings.lastGoodURL, !last.isEmpty {
+            if let last = EVSharedSettings.lastGoodURL, !last.isEmpty, last == home || last == outside {
                 let lbl = (last == home) ? "Hjemme" : "Udefra"
                 candidates.append((last, lbl, min(2.2, timeout)))
             }
@@ -365,6 +369,11 @@ enum EVWidgetStore {
     }
 
     static func fetchFresh(timeout: TimeInterval = 6.0) async -> EVWidgetSnapshot? {
+        // Uden App Group har udvidelsen sit eget lager, som appen ikke kan rydde ved log ud
+        guard EVSharedSettings.isConfigured else {
+            clear()
+            return nil
+        }
         guard let resolved = await resolveClient(timeout: min(4.0, timeout)) else {
             return loadCached()
         }
@@ -372,10 +381,19 @@ enum EVWidgetStore {
             async let stateTask = resolved.client.fetchState(timeout: timeout)
             async let pricesTask = try? resolved.client.fetchPrices(timeout: timeout)
             let state = try await stateTask
-            let prices = await pricesTask
+            // Fejler kun priserne, er de gemte stadig rigtige for de timer, de dækker
+            let prices = await pricesTask ?? loadCached()?.prices
             let snap = EVWidgetSnapshot(fetchedAt: Date(), sourceLabel: resolved.label, state: state, prices: prices)
+            guard EVSharedSettings.isConfigured else {
+                clear()
+                return nil
+            }
             save(snap)
             return snap
+        } catch EVAPIError.unauthorized {
+            // Logget ud eller nøglen er trukket tilbage: gamle biloplysninger må ikke blive stående.
+            clear()
+            return nil
         } catch {
             return loadCached()
         }

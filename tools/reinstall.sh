@@ -5,7 +5,13 @@
 # FleetDeck, når Mac'en er hjemme på strøm), så får den 7 nye dage. Login og Keychain bevares (samme bundle-id).
 #
 # Brug:  tools/reinstall.sh [--device <navn|udid>] [--no-install] [--unsigned] [--test]
-# Miljø: EV_TEAM_ID (ellers findes team-id'et ud fra "Apple Development"-certifikatet / Xcodes konto), EV_DEVICE.
+# Miljø (kan også ligge i .local.env i projektroden, som git ignorerer):
+#   EV_TEAM_ID     ellers findes team-id'et ud fra "Apple Development"-certifikatet / Xcodes konto
+#   EV_BUNDLE_ID   standard: APP_BUNDLE_ID i project.yml
+#   EV_APP_GROUP   standard: group.<bundle-id>
+#   EV_NO_APP_GROUP=1  byg helt uden App Group (app og widgets deler så kun via Keychain)
+#   EV_DEVICE      telefon/iPad (navn eller udid)
+# Kan App Group ikke signeres, bygges der automatisk igen uden den.
 #
 # Exit: 0 ok · 2 telefonen kan ikke nås · 3 ingen Apple-konto i Xcode · 4 værktøjer mangler
 #       5 bygning/test fejlede · 6 installation fejlede
@@ -23,6 +29,9 @@ if [ "$(id -u)" = 0 ]; then
   exec launchctl asuser "$(id -u "$U")" sudo -u "$U" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND "$SELF" "$@"
 fi
 
+cd "$ROOT" || exit 4
+[ -f .local.env ] && set -a && source .local.env && set +a
+
 DEVICE="${EV_DEVICE:-}"
 INSTALL=1
 UNSIGNED=0
@@ -34,14 +43,16 @@ while [ $# -gt 0 ]; do
     --no-install) INSTALL=0; shift ;;
     --unsigned) UNSIGNED=1; INSTALL=0; shift ;;
     --test) RUN_TEST=1; INSTALL=0; shift ;;
-    -h|--help) sed -n '2,12p' "$SELF"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$SELF"; exit 0 ;;
     *) echo "FEJL: ukendt valg $1"; exit 4 ;;
   esac
 done
 
-cd "$ROOT" || exit 4
 mkdir -p build/logs
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d)
+LOCAL_PROJECT_YML="$ROOT/project.local.yml"
+LOCAL_SPEC_DIR="$ROOT/build/local-spec"
+trap 'rm -rf "$TMP" "$LOCAL_PROJECT_YML"' EXIT
 say() { echo "[$(date '+%H:%M:%S')] $*"; }
 
 # ---------- værktøjer ----------
@@ -59,7 +70,9 @@ fi
 say "$(xcodebuild -version | head -1), XcodeGen $(xcodegen --version 2>/dev/null | awk '{print $NF}')"
 xcodegen generate --quiet --spec project.yml || { echo "FEJL: xcodegen generate fejlede"; exit 5; }
 
-COMMON=(-project EVLedger.xcodeproj -scheme EVLedger -derivedDataPath build/DerivedData)
+# Nyt, stigende byggenummer hver gang (app og widgets får det samme), så iOS læser widgetlisten igen
+BUILD_NUMBER=$(date +%Y%m%d%H%M)
+COMMON=(-project EVLedger.xcodeproj -scheme EVLedger -derivedDataPath build/DerivedData "CURRENT_PROJECT_VERSION=$BUILD_NUMBER")
 
 if [ "$RUN_TEST" = 1 ]; then
   SIM=$(xcrun simctl list devices available -j | /usr/bin/python3 -c 'import json,sys
@@ -118,6 +131,41 @@ if [ -z "$TEAM" ]; then
 fi
 say "team: $TEAM"
 
+# ---------- bundle-id og App Group ----------
+BUNDLE_ID="${EV_BUNDLE_ID:-$(sed -n 's/^ *APP_BUNDLE_ID: *"\(.*\)".*/\1/p' project.yml)}"
+[ -n "$BUNDLE_ID" ] || { echo "FEJL: APP_BUNDLE_ID mangler i project.yml"; exit 5; }
+APP_GROUP="${EV_APP_GROUP:-group.$BUNDLE_ID}"
+USE_APP_GROUP=1
+[ "${EV_NO_APP_GROUP:-0}" = 1 ] && USE_APP_GROUP=0
+say "bundle-id: $BUNDLE_ID"
+
+# Lokal spec med bogstavelig App Group til Xcode Automatic Signing (eller helt uden App Group)
+local_spec() {
+  mkdir -p "$LOCAL_SPEC_DIR"
+  /usr/bin/python3 - "$ROOT" "$BUNDLE_ID" "$APP_GROUP" "$USE_APP_GROUP" "$LOCAL_SPEC_DIR" "$LOCAL_PROJECT_YML" <<'PY' || return 1
+import pathlib, plistlib, re, sys
+root, bundle_id, group, use, spec_dir, project_yml = sys.argv[1:7]
+root, spec_dir = pathlib.Path(root), pathlib.Path(spec_dir)
+proj = (root / "project.yml").read_text(encoding="utf-8")
+for name, value in (("APP_BUNDLE_ID", bundle_id), ("APP_GROUP", group)):
+    proj = re.sub(rf'(?m)^(\s*{name}:\s*)".*"', lambda m: f'{m.group(1)}"{value}"', proj)
+for suffix in (".widgets", ".tests", ""):
+    proj = proj.replace(f'PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID){suffix}"', f'PRODUCT_BUNDLE_IDENTIFIER: "{bundle_id}{suffix}"')
+for rel in ("EVLedger/EVLedger.entitlements", "Widgets/EVLedgerWidgets.entitlements"):
+    ent = plistlib.loads((root / rel).read_bytes())
+    if use == "1":
+        ent["com.apple.security.application-groups"] = [group]
+    else:
+        ent.pop("com.apple.security.application-groups", None)
+    out = spec_dir / pathlib.Path(rel).name
+    out.write_bytes(plistlib.dumps(ent))
+    proj = proj.replace(f"CODE_SIGN_ENTITLEMENTS: {rel}", f"CODE_SIGN_ENTITLEMENTS: build/local-spec/{out.name}")
+pathlib.Path(project_yml).write_text(proj, encoding="utf-8")
+PY
+  xcodegen generate --quiet --spec "$LOCAL_PROJECT_YML"
+}
+local_spec || { echo "FEJL: xcodegen generate fejlede (lokal spec)"; exit 5; }
+
 # ---------- telefon / iPad ----------
 xcrun devicectl list devices --json-output "$TMP/dev.json" >/dev/null 2>&1 || true
 PICK=$(/usr/bin/python3 - "$TMP/dev.json" "$DEVICE" <<'PY'
@@ -152,15 +200,35 @@ fi
 say "enhed: $NAME ($INFO)"
 
 # ---------- byg og signér ----------
-say "bygger og signerer (Release)"
-if ! xcodebuild "${COMMON[@]}" -configuration Release -destination "platform=iOS,id=$UDID" \
-     -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
-     DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic build > build/logs/build.log 2>&1; then
+say "bygger og signerer (Release, byggenummer $BUILD_NUMBER)"
+build_signed() {
+  xcodebuild "${COMMON[@]}" -configuration Release -destination "platform=iOS,id=$UDID" \
+    -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+    DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic build > build/logs/build.log 2>&1
+}
+OK=1
+build_signed || OK=0
+if [ "$OK" = 0 ] && [ "$USE_APP_GROUP" = 1 ] && grep 'error:' build/logs/build.log | grep -qiE 'app(lication)?[ -]?groups?'; then
+  say "App Group kan ikke signeres – bygger igen uden (app og widgets deler via Keychain)"
+  cp build/logs/build.log build/logs/build-appgroup.log
+  USE_APP_GROUP=0
+  local_spec || { echo "FEJL: xcodegen generate fejlede (uden App Group)"; exit 5; }
+  OK=1
+  build_signed || OK=0
+fi
+if [ "$OK" = 0 ]; then
   grep -E 'error:|BUILD FAILED' build/logs/build.log | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<konto>/g' | head -20
   echo "FEJL: bygning/signering fejlede (build/logs/build.log)"
   exit 5
 fi
 APP="build/DerivedData/Build/Products/Release-iphoneos/EVLedger.app"
+say "tjekker delte rettigheder i signaturen"
+for target in "$APP" "$APP/PlugIns/EVLedgerWidgets.appex"; do
+  [ -e "$target" ] || continue
+  echo "--- $(basename "$target") ---"
+  codesign -d --entitlements - --xml "$target" 2>/dev/null | plutil -p - 2>/dev/null \
+    | grep -A2 -E 'application-groups|keychain-access-groups' || echo "  (ingen delte rettigheder fundet)"
+done
 rm -rf build/ipa && mkdir -p build/ipa/Payload && ditto "$APP" build/ipa/Payload/EVLedger.app && (cd build/ipa && zip -qry ../EVLedger.ipa Payload) && rm -rf build/ipa
 EXP=$(security cms -D -i "$APP/embedded.mobileprovision" 2>/dev/null | plutil -extract ExpirationDate raw -o - - 2>/dev/null || echo "?")
 say "signeret: $APP (profil udløber $EXP) · build/EVLedger.ipa"

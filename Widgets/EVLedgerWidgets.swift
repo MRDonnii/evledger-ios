@@ -5,8 +5,10 @@ import AppIntents
 @main
 struct EVLedgerWidgetBundle: WidgetBundle {
     var body: some Widget {
-        EVHomeWidget()
-        EVLockScreenWidget()
+        // Højst 10 pr. bundle: paletten ligger i hver sin
+        EVHomeWidgetBundle().body
+        EVLockWidgetBundle().body
+        EVChargeLiveActivity()
         if #available(iOS 18.0, *) {
             EVSmartChargeControl()
             EVClimateControl()
@@ -17,11 +19,25 @@ struct EVLedgerWidgetBundle: WidgetBundle {
 
 // MARK: - Widget Configuration Intent (vælg specifik bil pr. widget)
 
+enum EVDesignChoice: String, AppEnum {
+    case app, garage, showroom
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Design"
+    static let caseDisplayRepresentations: [EVDesignChoice: DisplayRepresentation] = [
+        .app: "Som valgt i appen",
+        .garage: "Garagen (mørk)",
+        .showroom: "Showroom (lys)",
+    ]
+
+    var design: EVWidgetDesign { EVWidgetDesign(rawValue: rawValue) ?? EVSharedSettings.widgetDesign }
+}
+
 struct SelectEVVehicleIntent: WidgetConfigurationIntent {
-    static let title: LocalizedStringResource = "Vælg elbil"
-    static let description = IntentDescription("Vælg hvilken bil der skal vises i widgetten.")
+    static let title: LocalizedStringResource = "Bil og design"
+    static let description = IntentDescription("Vælg bil og design til widgetten.")
 
     @Parameter(title: "Bil") var vehicle: EVVehicleEntity?
+    @Parameter(title: "Design", default: .app) var design: EVDesignChoice
 
     init() {}
 }
@@ -32,7 +48,7 @@ struct EVWidgetEntry: TimelineEntry {
     let date: Date
     let snapshot: EVWidgetSnapshot?
     let vehicleID: String?
-    let isPlaceholder: Bool
+    var design: EVWidgetDesign = EVSharedSettings.widgetDesign
 
     var vehicle: EVVehicle? {
         guard let vehicles = snapshot?.state.sortedVehicles, !vehicles.isEmpty else { return nil }
@@ -46,6 +62,12 @@ struct EVWidgetEntry: TimelineEntry {
     var charger: EVCharger? {
         guard let v = vehicle else { return nil }
         return snapshot?.state.charger(for: v)
+    }
+
+    /// Alt til visningen, regnet ud fra den bil, widgetten er sat til
+    var data: EVCarWidgetData? {
+        guard let snapshot, let v = vehicle else { return nil }
+        return EVWidgetData.car(snapshot, vehicle: v, design: design, now: date)
     }
 
     var relevance: TimelineEntryRelevance? {
@@ -64,48 +86,68 @@ struct EVWidgetProvider: AppIntentTimelineProvider {
     typealias Intent = SelectEVVehicleIntent
 
     func placeholder(in context: Context) -> EVWidgetEntry {
-        EVWidgetEntry(date: Date(), snapshot: EVWidgetSample.snapshot(), vehicleID: nil, isPlaceholder: true)
+        EVWidgetEntry(date: Date(), snapshot: EVWidgetSample.snapshot(), vehicleID: nil)
     }
 
     func snapshot(for configuration: SelectEVVehicleIntent, in context: Context) async -> EVWidgetEntry {
         if context.isPreview, let cached = EVWidgetStore.loadCached() {
-            return EVWidgetEntry(date: Date(), snapshot: cached, vehicleID: configuration.vehicle?.id, isPlaceholder: false)
+            return EVWidgetEntry(date: Date(), snapshot: cached, vehicleID: configuration.vehicle?.id, design: configuration.design.design)
         }
-        let fresh = await EVWidgetStore.fetchFresh(timeout: 5) ?? EVWidgetSample.snapshot()
-        return EVWidgetEntry(date: Date(), snapshot: fresh, vehicleID: configuration.vehicle?.id, isPlaceholder: false)
+        // Eksempeltal kun i galleriet. Ellers rigtige tal eller ingen.
+        let real = await EVWidgetStore.fetchFresh(timeout: 5) ?? EVWidgetStore.loadCached()
+        let fresh = context.isPreview ? (real ?? EVWidgetSample.snapshot()) : real
+        return EVWidgetEntry(date: Date(), snapshot: fresh, vehicleID: configuration.vehicle?.id, design: configuration.design.design)
     }
 
     func timeline(for configuration: SelectEVVehicleIntent, in context: Context) async -> Timeline<EVWidgetEntry> {
         let now = Date()
         let snap = await EVWidgetStore.fetchFresh(timeout: 6) ?? EVWidgetStore.loadCached()
-        let entry = EVWidgetEntry(date: now, snapshot: snap, vehicleID: configuration.vehicle?.id, isPlaceholder: false)
+        func entry(_ date: Date) -> EVWidgetEntry {
+            EVWidgetEntry(date: date, snapshot: snap, vehicleID: configuration.vehicle?.id, design: configuration.design.design)
+        }
 
-        // Opdatér oftere under aktiv ladning eller kørsel (5 min), ellers ved næste hele time eller om 15 min
-        let v = entry.vehicle
-        let active = (v?.charging == true) || (v?.telemetry?.isDriving == true)
-        let intervalMin = active ? 5 : 15
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: intervalMin, to: now) ?? now.addingTimeInterval(900)
-        return Timeline(entries: [entry], policy: .after(nextRefresh))
+        // Opdatér oftere under ladning eller kørsel, og lige efter at en planlagt ladning skal være startet
+        // Den valgte bil, og den der lader eller skal i gang (den følger "Næste ladning")
+        let current = entry(now)
+        let stories = [current.data?.story, current.chargeData?.story].compactMap { $0 }
+        let minutes: Double = stories.contains { $0.phase == .charging || $0.phase == .driving } ? 5 : 15
+        var nextRefresh = now.addingTimeInterval(minutes * 60)
+        for story in stories where story.phase == .planned {
+            if let start = story.start, start > now { nextRefresh = min(nextRefresh, start.addingTimeInterval(60)) }
+        }
+
+        // iOS kan udskyde opdateringen i timevis. Derfor ligger de næste skift klar: elprisen hver time,
+        // planlagt start, forventet slut og tidspunktet, hvor tallene er blevet gamle.
+        let hour = Calendar.current.dateInterval(of: .hour, for: now)?.start ?? now
+        var dates = (1...12).map { hour.addingTimeInterval(Double($0) * 3600) }
+        // Prisen skifter hvert kvarter
+        let quarter = (now.timeIntervalSince1970 / 900).rounded(.down) * 900
+        dates += (1...8).map { Date(timeIntervalSince1970: quarter + Double($0) * 900) }
+        for story in stories {
+            if let start = story.start { dates.append(start.addingTimeInterval(120)) }
+            if let end = story.end { dates.append(end.addingTimeInterval(60)) }
+        }
+        if let fetched = snap?.fetchedAt { dates.append(fetched.addingTimeInterval(EVWidgetData.staleAfter)) }
+        let later = Set(dates.filter { $0 > now && $0 < now.addingTimeInterval(12 * 3600) }).sorted()
+        return Timeline(entries: ([now] + later).map(entry), policy: .after(nextRefresh))
     }
 }
 
-// MARK: - Hjemmeskærm-widget (Small / Medium / Large)
+// MARK: - Hjemmeskærm-widget (lille, mellem, stor og ekstra stor på iPad)
 
 struct EVHomeWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: EVShared.homeWidgetKind, intent: SelectEVVehicleIntent.self, provider: EVWidgetProvider()) { entry in
             EVHomeWidgetView(entry: entry)
                 .containerBackground(for: .widget) {
-                    LinearGradient(
-                        colors: [Color(red: 0.043, green: 0.067, blue: 0.105), Color(red: 0.075, green: 0.115, blue: 0.175)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                    EVRoomBackground(design: entry.design)
                 }
         }
-        .configurationDisplayName("EV Ledger – Smart Charge")
-        .description("Live batteri, kørsel/ladning, 24t elprisgraf og hurtige ladeknapper.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .configurationDisplayName("Bilens batteri")
+        .description("Batteri, ladetid og elpriser. Tryk for at åbne EV Ledger.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        // Rummet fylder helt ud til kanten
+        .contentMarginsDisabled()
     }
 }
 
@@ -117,8 +159,8 @@ struct EVLockScreenWidget: Widget {
             EVLockWidgetView(entry: entry)
                 .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("EV Ledger · Låseskærm")
-        .description("Batteriprocent, ladestatus og elpris direkte på låseskærmen.")
+        .configurationDisplayName("Bilens batteri")
+        .description("Batteri og ladetid på låseskærmen.")
         .supportedFamilies([.accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }

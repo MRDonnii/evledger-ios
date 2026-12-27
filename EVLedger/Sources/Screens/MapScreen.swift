@@ -191,12 +191,17 @@ struct MapScreen: View {
                 Spacer()
                 Button {
                     let item: MKMapItem
+                    #if compiler(>=6.2) // MKMapItem(location:address:) findes først i Xcode 26-SDK'et
                     if #available(iOS 26.0, *) {
                         item = MKMapItem(location: CLLocation(latitude: st.lat, longitude: st.lon), address: nil)
                     } else {
                         let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: st.lat, longitude: st.lon))
                         item = MKMapItem(placemark: placemark)
                     }
+                    #else
+                    let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: st.lat, longitude: st.lon))
+                    item = MKMapItem(placemark: placemark)
+                    #endif
                     item.name = st.name
                     item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
                 } label: {

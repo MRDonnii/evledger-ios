@@ -3,10 +3,21 @@ import Security
 
 /// Fælles konstanter og lagring delt mellem hovedappen og WidgetKit-udvidelsen.
 enum EVShared {
-    static let appGroup = "group.dk.evledger.app.ev7x2q"
-    static let bundleID = "dk.evledger.app.ev7x2q"
+    /// Kommer fra build-indstillingen APP_GROUP (via Info.plist), så den kun står ét sted.
+    static let appGroup: String = {
+        if let group = Bundle.main.object(forInfoDictionaryKey: "EVAppGroup") as? String,
+           !group.isEmpty, !group.hasPrefix("$(") {
+            return group
+        }
+        return "group.dk.evledger.app.ev7x2q"
+    }()
     static let homeWidgetKind = "EVLedgerHomeWidget"
     static let lockWidgetKind = "EVLedgerLockWidget"
+    static let nextChargeWidgetKind = "EVLedgerNextChargeWidget"
+    static let priceWidgetKind = "EVLedgerPriceWidget"
+    static let rangeWidgetKind = "EVLedgerRangeWidget"
+    static let allCarsWidgetKind = "EVLedgerAllCarsWidget"
+    static let priceLockWidgetKind = "EVLedgerPriceLockWidget"
 
     static var hasAppGroup: Bool {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) != nil
@@ -86,7 +97,8 @@ enum EVTab: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Fælles brugerindstillinger i App Group UserDefaults.
+/// Fælles brugerindstillinger i App Group UserDefaults. Det, widgets skal bruge, spejles også i den
+/// delte Keychain, så de virker uden App Group.
 enum EVSharedSettings {
     private static var d: UserDefaults { EVShared.defaults }
 
@@ -103,25 +115,58 @@ enum EVSharedSettings {
         static let requireAuthSensitive = "ev.requireAuthSensitive"
         static let showOnLockScreen = "ev.showOnLockScreen"
         static let themeSetting = "ev.themeSetting"
+        static let widgetDesign = "ev.widgetDesign"
+        static let liveActivityEnabled = "ev.liveActivityEnabled"
         static let pendingTab = "ev.pendingTab"
         static let onboardingDone = "ev.onboardingDone"
         static let username = "ev.username"
         static let userRole = "ev.userRole"
     }
 
+    private static func mirrored(_ key: String, _ keychain: EVKeychain.Key) -> String? {
+        d.string(forKey: key) ?? EVKeychain.get(keychain)
+    }
+
+    private static func storeMirrored(_ value: String?, _ key: String, _ keychain: EVKeychain.Key) {
+        if let value, !value.isEmpty {
+            d.set(value, forKey: key)
+        } else {
+            d.removeObject(forKey: key)
+        }
+        EVKeychain.set(value, for: keychain)
+    }
+
+    /// Ved opgradering fra 1.0.1/2 ligger adresser og widgetvalg kun i appens egne indstillinger.
+    /// Kør fra hovedappen efter login. Bevar eksisterende valg, når der ikke er en lokal værdi.
+    static func mirrorExistingWidgetSettings() {
+        let keys: [EVKeychain.Key] = [.homeURL, .outsideURL, .connectionMode, .widgetVehicleID, .showOnLockScreen, .widgetDesign]
+        for key in keys {
+            guard d.object(forKey: key.rawValue) != nil else { continue }
+            let desired: String?
+            if key == .showOnLockScreen {
+                desired = d.bool(forKey: key.rawValue) ? "1" : "0"
+            } else {
+                desired = d.string(forKey: key.rawValue).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            if EVKeychain.get(key) != desired {
+                EVKeychain.set(desired, for: key)
+            }
+        }
+    }
+
     static var homeURL: String {
-        get { d.string(forKey: K.homeURL) ?? "" }
-        set { d.set(normalizeURL(newValue), forKey: K.homeURL) }
+        get { mirrored(K.homeURL, .homeURL) ?? "" }
+        set { storeMirrored(normalizeURL(newValue), K.homeURL, .homeURL) }
     }
 
     static var outsideURL: String {
-        get { d.string(forKey: K.outsideURL) ?? "" }
-        set { d.set(normalizeURL(newValue), forKey: K.outsideURL) }
+        get { mirrored(K.outsideURL, .outsideURL) ?? "" }
+        set { storeMirrored(normalizeURL(newValue), K.outsideURL, .outsideURL) }
     }
 
     static var connectionMode: EVConnectionMode {
-        get { EVConnectionMode(rawValue: d.string(forKey: K.connectionMode) ?? "auto") ?? .auto }
-        set { d.set(newValue.rawValue, forKey: K.connectionMode) }
+        get { EVConnectionMode(rawValue: mirrored(K.connectionMode, .connectionMode) ?? "auto") ?? .auto }
+        set { storeMirrored(newValue.rawValue, K.connectionMode, .connectionMode) }
     }
 
     static var lastGoodURL: String? {
@@ -135,8 +180,8 @@ enum EVSharedSettings {
     }
 
     static var widgetVehicleID: String? {
-        get { d.string(forKey: K.widgetVehicleID) }
-        set { d.set(newValue, forKey: K.widgetVehicleID) }
+        get { mirrored(K.widgetVehicleID, .widgetVehicleID) }
+        set { storeMirrored(newValue, K.widgetVehicleID, .widgetVehicleID) }
     }
 
     static var faceIDLock: Bool {
@@ -161,8 +206,24 @@ enum EVSharedSettings {
     }
 
     static var showOnLockScreen: Bool {
-        get { d.object(forKey: K.showOnLockScreen) == nil ? true : d.bool(forKey: K.showOnLockScreen) }
-        set { d.set(newValue, forKey: K.showOnLockScreen) }
+        get {
+            if d.object(forKey: K.showOnLockScreen) != nil { return d.bool(forKey: K.showOnLockScreen) }
+            return EVKeychain.get(.showOnLockScreen) != "0"
+        }
+        set {
+            d.set(newValue, forKey: K.showOnLockScreen)
+            EVKeychain.set(newValue ? "1" : "0", for: .showOnLockScreen)
+        }
+    }
+
+    static var widgetDesign: EVWidgetDesign {
+        get { mirrored(K.widgetDesign, .widgetDesign).flatMap(EVWidgetDesign.init(rawValue:)) ?? .garage }
+        set { storeMirrored(newValue.rawValue, K.widgetDesign, .widgetDesign) }
+    }
+
+    static var liveActivityEnabled: Bool {
+        get { d.object(forKey: K.liveActivityEnabled) == nil ? true : d.bool(forKey: K.liveActivityEnabled) }
+        set { d.set(newValue, forKey: K.liveActivityEnabled) }
     }
 
     static var themeSetting: EVThemeSetting {
@@ -211,6 +272,13 @@ enum EVKeychain {
     enum Key: String {
         case apiKey = "ev.apiKey"
         case sessionToken = "ev.sessionToken"
+        // Spejling af indstillinger, så widgets kan læse dem uden App Group
+        case homeURL = "ev.homeURL"
+        case outsideURL = "ev.outsideURL"
+        case connectionMode = "ev.connectionMode"
+        case widgetVehicleID = "ev.widgetVehicleID"
+        case widgetDesign = "ev.widgetDesign"
+        case showOnLockScreen = "ev.showOnLockScreen"
     }
 
     static var accessGroup: String? {

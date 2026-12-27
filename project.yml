@@ -7,9 +7,13 @@ options:
   developmentLanguage: da
 settings:
   base:
-    MARKETING_VERSION: "1.0.2"
-    CURRENT_PROJECT_VERSION: "3"
-    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.3"
+    CURRENT_PROJECT_VERSION: "4"
+    SWIFT_VERSION: "5.0"
+    # Skift bundle-id og App Group via .local.env (EV_APP_GROUP), så retter tools/reinstall.sh begge dele.
+    # Ved bygning uden scriptet skal App Group også rettes i de to .entitlements-filer.
+    APP_BUNDLE_ID: "dk.evledger.app.ev7x2q"
+    APP_GROUP: "group.dk.evledger.app.ev7x2q"
     # DEVELOPMENT_TEAM gives på kommandolinjen (tools/reinstall.sh finder den selv)
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Automatic
@@ -29,11 +33,10 @@ targets:
       - target: EVLedgerWidgets
         embed: true
         codeSign: true
-    entitlements:
-      path: EVLedger/EVLedger.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dk.evledger.app.ev7x2q
+        CODE_SIGN_ENTITLEMENTS: EVLedger/EVLedger.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID)"
         PRODUCT_NAME: EVLedger
         INFOPLIST_FILE: EVLedger/Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -46,11 +49,10 @@ targets:
     sources:
       - path: Widgets
       - path: Shared
-    entitlements:
-      path: Widgets/EVLedgerWidgets.entitlements
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dk.evledger.app.ev7x2q.widgets
+        CODE_SIGN_ENTITLEMENTS: Widgets/EVLedgerWidgets.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID).widgets"
         PRODUCT_NAME: EVLedgerWidgets
         INFOPLIST_FILE: Widgets/Info.plist
         GENERATE_INFOPLIST_FILE: NO
@@ -68,7 +70,7 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: dk.evledger.app.ev7x2q.tests
+        PRODUCT_BUNDLE_IDENTIFIER: "$(APP_BUNDLE_ID).tests"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/EVLedger.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/EVLedger"
         BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:

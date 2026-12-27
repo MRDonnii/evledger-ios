@@ -26,22 +26,42 @@ struct EVVehicleQuery: EntityQuery {
         await allVehicles()
     }
 
-    func defaultResult() async -> EVVehicleEntity? {
-        let all = await allVehicles()
-        if let saved = EVSharedSettings.widgetVehicleID, let match = all.first(where: { $0.id == saved }) {
-            return match
-        }
-        return all.first
-    }
+    /// Ingen bil på forhånd: så følger widgetten standardbilen, og "Næste ladning" den bil, der lader
+    func defaultResult() async -> EVVehicleEntity? { nil }
 
     private func allVehicles() async -> [EVVehicleEntity] {
-        let snap = EVWidgetStore.loadCached()
+        // Uden App Group har udvidelsen sin egen cache, som kan være tom: hent så fra serveren
+        var snap = EVWidgetStore.loadCached()
+        if snap == nil { snap = await EVWidgetStore.fetchFresh(timeout: 5) }
         let vehicles = snap?.state.sortedVehicles ?? []
         return vehicles.map { EVVehicleEntity(id: $0.id, name: $0.name) }
     }
 }
 
 // MARK: - Interaktive Widget & Kontrolcenter Intents
+
+enum EVIntentError: Error, CustomLocalizedStringResourceConvertible {
+    case noServer
+    case noVehicle
+
+    var localizedStringResource: LocalizedStringResource {
+        switch self {
+        case .noServer: "Kan ikke nå din EV Ledger-server. Åbn appen, og tjek forbindelsen."
+        case .noVehicle: "Ingen bil fundet. Åbn EV Ledger, og tjek at der er en bil."
+        }
+    }
+}
+
+/// Kontrolcenter-knapperne sender intet bil-id: brug den valgte bil, ellers den første.
+/// Uden App Group har udvidelsen sin egen cache, som kan være tom: hent så fra serveren.
+private func resolveVehicleID(_ requested: String) async throws -> String {
+    if !requested.isEmpty { return requested }
+    if let saved = EVSharedSettings.widgetVehicleID, !saved.isEmpty { return saved }
+    var snap = EVWidgetStore.loadCached()
+    if snap == nil { snap = await EVWidgetStore.fetchFresh(timeout: 5) }
+    guard let first = snap?.state.sortedVehicles.first?.id else { throw EVIntentError.noVehicle }
+    return first
+}
 
 struct RefreshEVWidgetIntent: AppIntent {
     static let title: LocalizedStringResource = "Opdatér EV Ledger"
@@ -73,15 +93,9 @@ struct SetChargeModeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let resolved = await EVWidgetStore.resolveClient(timeout: 5) else {
-            return .result()
+            throw EVIntentError.noServer
         }
-        var targetID = vehicleID
-        if targetID.isEmpty {
-            targetID = EVSharedSettings.widgetVehicleID
-                ?? EVWidgetStore.loadCached()?.state.sortedVehicles.first?.id
-                ?? ""
-        }
-        guard !targetID.isEmpty else { return .result() }
+        let targetID = try await resolveVehicleID(vehicleID)
         try await resolved.client.patchVehicle(targetID, fields: ["charge_mode": mode])
         _ = await EVWidgetStore.fetchFresh(timeout: 6)
         WidgetCenter.shared.reloadAllTimelines()
@@ -108,15 +122,9 @@ struct ToggleClimateIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         guard let resolved = await EVWidgetStore.resolveClient(timeout: 5) else {
-            return .result()
+            throw EVIntentError.noServer
         }
-        var targetID = vehicleID
-        if targetID.isEmpty {
-            targetID = EVSharedSettings.widgetVehicleID
-                ?? EVWidgetStore.loadCached()?.state.sortedVehicles.first?.id
-                ?? ""
-        }
-        guard !targetID.isEmpty else { return .result() }
+        let targetID = try await resolveVehicleID(vehicleID)
         try await resolved.client.sendVehicleCommand(targetID, command: turnOn ? "climate_on" : "climate_off")
         _ = await EVWidgetStore.fetchFresh(timeout: 6)
         WidgetCenter.shared.reloadAllTimelines()

@@ -13,6 +13,8 @@ struct SettingsScreen: View {
     @State private var hideInSwitcher = EVSharedSettings.hideInSwitcher
     @State private var lockAfter = EVSharedSettings.lockAfter
     @State private var requireAuthSensitive = EVSharedSettings.requireAuthForSensitive
+    @State private var widgetDesign = EVSharedSettings.widgetDesign
+    @State private var liveActivityEnabled = EVSharedSettings.liveActivityEnabled
     @State private var showOnLockScreen = EVSharedSettings.showOnLockScreen
     @State private var widgetVehicleID = EVSharedSettings.widgetVehicleID ?? ""
 
@@ -103,6 +105,17 @@ struct SettingsScreen: View {
                         }
                 }
 
+                Section {
+                    EVDesignPicker(design: $widgetDesign, vehicle: store.activeVehicle, charger: store.activeCharger, state: store.state)
+                        .onChange(of: widgetDesign) { _, val in
+                            store.setWidgetDesign(val)
+                        }
+                } header: {
+                    Text("Widget-design")
+                } footer: {
+                    Text("Gælder også låseskærmen. Hold fingeren på en widget, og vælg Rediger widget, hvis netop den skal have et andet design.")
+                }
+
                 Section("Widgets & Udseende") {
                     Picker("Tema", selection: $store.themeSetting) {
                         ForEach(EVThemeSetting.allCases) { t in
@@ -128,6 +141,12 @@ struct SettingsScreen: View {
                         .onChange(of: showOnLockScreen) { _, val in
                             EVSharedSettings.showOnLockScreen = val
                             WidgetCenter.shared.reloadAllTimelines()
+                        }
+
+                    Toggle("Vis ladning på låseskærm og i Dynamic Island", isOn: $liveActivityEnabled)
+                        .tint(EVColors.emerald)
+                        .onChange(of: liveActivityEnabled) { _, val in
+                            store.setLiveActivityEnabled(val)
                         }
 
                     Button("Opdatér alle widgets nu") {

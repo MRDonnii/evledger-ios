@@ -26,10 +26,14 @@ struct EVLedgerApp: App {
                         }
                     case .background:
                         store.stopLiveStreams()
+                        ChargeActivityController.shared.scheduleBackgroundRefresh()
                     default:
                         break
                     }
                 }
+        }
+        .backgroundTask(.appRefresh(ChargeActivityController.refreshTaskID)) {
+            await ChargeActivityController.shared.backgroundRefresh()
         }
     }
 }
