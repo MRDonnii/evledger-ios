@@ -470,6 +470,46 @@ final class EVStore {
         }
     }
 
+    func startGuestCharge(
+        chargerID: String?,
+        guestName: String,
+        amps: Int,
+        maxKwh: Double?,
+        priceOverride: Double?,
+        autoStopOnUnplug: Bool
+    ) async {
+        guard let client = activeClient else { return }
+        isBusyCommand = true
+        defer { isBusyCommand = false }
+        do {
+            try await client.startGuestCharge(
+                chargerID: chargerID,
+                guestName: guestName,
+                amps: amps,
+                maxKwh: maxKwh,
+                priceOverride: priceOverride,
+                autoStopOnUnplug: autoStopOnUnplug
+            )
+            await refreshData(full: false)
+            showToast("Gæsteladning startet (\(amps) A)")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
+    func stopGuestCharge() async {
+        guard let client = activeClient else { return }
+        isBusyCommand = true
+        defer { isBusyCommand = false }
+        do {
+            try await client.stopGuestCharge()
+            await refreshData(full: false)
+            showToast("Gæsteladning afsluttet")
+        } catch {
+            showToast(error.localizedDescription, isError: true)
+        }
+    }
+
     func signOut() {
         stopLiveStreams()
         Task { await ChargeActivityController.shared.endAll() }

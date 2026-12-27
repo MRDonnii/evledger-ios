@@ -131,6 +131,55 @@ struct EVCreatedAPIKey: Codable, Sendable {
 
 // MARK: - Live State (/api/state)
 
+struct EVGuestChargeState: Codable, Sendable, Equatable {
+    let active: Bool
+    let chargerID: String?
+    let chargerName: String?
+    let guestName: String?
+    let startedAt: String?
+    let amps: Int?
+    let maxKwh: Double?
+    let priceOverride: Double?
+    let autoStopOnUnplug: Bool
+    let kwhDelivered: Double
+    let costAccrued: Double
+    let currency: String?
+    let powerKw: Double
+
+    enum CodingKeys: String, CodingKey {
+        case active
+        case chargerID = "charger_id"
+        case chargerName = "charger_name"
+        case guestName = "guest_name"
+        case startedAt = "started_at"
+        case amps
+        case maxKwh = "max_kwh"
+        case priceOverride = "price_override"
+        case autoStopOnUnplug = "auto_stop_on_unplug"
+        case kwhDelivered = "kwh_delivered"
+        case costAccrued = "cost_accrued"
+        case currency
+        case powerKw = "power_kw"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        active = c.decodeLossyBool(forKey: .active) ?? false
+        chargerID = try? c.decodeIfPresent(String.self, forKey: .chargerID)
+        chargerName = try? c.decodeIfPresent(String.self, forKey: .chargerName)
+        guestName = try? c.decodeIfPresent(String.self, forKey: .guestName)
+        startedAt = try? c.decodeIfPresent(String.self, forKey: .startedAt)
+        amps = c.decodeLossyInt(forKey: .amps)
+        maxKwh = c.decodeLossyDouble(forKey: .maxKwh)
+        priceOverride = c.decodeLossyDouble(forKey: .priceOverride)
+        autoStopOnUnplug = c.decodeLossyBool(forKey: .autoStopOnUnplug) ?? true
+        kwhDelivered = c.decodeLossyDouble(forKey: .kwhDelivered) ?? 0
+        costAccrued = c.decodeLossyDouble(forKey: .costAccrued) ?? 0
+        currency = try? c.decodeIfPresent(String.self, forKey: .currency)
+        powerKw = c.decodeLossyDouble(forKey: .powerKw) ?? 0
+    }
+}
+
 struct EVState: Codable, Sendable {
     let updatedAt: String?
     let priceNow: Double?
@@ -138,6 +187,7 @@ struct EVState: Codable, Sendable {
     let priceSource: String?
     let currency: String
     let site: EVSiteState?
+    let guest: EVGuestChargeState?
     let chargers: [String: EVCharger]
     let vehicles: [String: EVVehicle]
     let circuits: [EVCircuit]
@@ -151,7 +201,7 @@ struct EVState: Codable, Sendable {
         case priceNow = "price_now"
         case co2Now = "co2_now"
         case priceSource = "price_source"
-        case currency, site, chargers, vehicles, circuits
+        case currency, site, guest, chargers, vehicles, circuits
         case ocppConnected = "ocpp_connected"
         case dryRun = "dry_run"
         case refundEnabled = "refund_enabled"
@@ -166,6 +216,7 @@ struct EVState: Codable, Sendable {
         priceSource = try c.decodeIfPresent(String.self, forKey: .priceSource)
         currency = (try? c.decodeIfPresent(String.self, forKey: .currency)) ?? "DKK"
         site = try? c.decodeIfPresent(EVSiteState.self, forKey: .site)
+        guest = try? c.decodeIfPresent(EVGuestChargeState.self, forKey: .guest)
         chargers = (try? c.decodeIfPresent([String: EVCharger].self, forKey: .chargers)) ?? [:]
         vehicles = (try? c.decodeIfPresent([String: EVVehicle].self, forKey: .vehicles)) ?? [:]
         circuits = (try? c.decodeIfPresent([EVCircuit].self, forKey: .circuits)) ?? []

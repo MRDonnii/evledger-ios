@@ -305,6 +305,31 @@ final class EVAPIClient: Sendable {
         let req = try makeRequest("/api/trips/\(tripID)", method: "PATCH", body: body, timeout: 12)
         _ = try await execute(req)
     }
+
+    func startGuestCharge(
+        chargerID: String?,
+        guestName: String,
+        amps: Int,
+        maxKwh: Double?,
+        priceOverride: Double?,
+        autoStopOnUnplug: Bool
+    ) async throws {
+        var body: [String: Any] = [
+            "guest_name": guestName,
+            "amps": amps,
+            "auto_stop_on_unplug": autoStopOnUnplug,
+        ]
+        if let chargerID, !chargerID.isEmpty { body["charger_id"] = chargerID }
+        if let maxKwh, maxKwh > 0 { body["max_kwh"] = maxKwh }
+        if let priceOverride, priceOverride >= 0 { body["price_override"] = priceOverride }
+        let req = try makeRequest("/api/guest/start", method: "POST", body: body, timeout: 20)
+        _ = try await execute(req)
+    }
+
+    func stopGuestCharge() async throws {
+        let req = try makeRequest("/api/guest/stop", method: "POST", body: [:], timeout: 20)
+        _ = try await execute(req)
+    }
 }
 
 // MARK: - Fælles Widget Cache & Fetcher (bruges i både app og WidgetKit)

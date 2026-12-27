@@ -10,8 +10,13 @@ struct OverviewScreen: View {
     @State private var showOneTimeSheet = false
     @State private var showChargeLimitSheet = false
     @State private var showClimateTempSheet = false
+    @State private var showMoreControlsSheet = false
+    @State private var showGuestSheet = false
     @State private var showUnpluggedControls = false
     @State private var selectedPriceSlot: EVPriceSlot?
+    @State private var armedKey: String?
+    @State private var armedSeconds: Int = 0
+    @State private var armedTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -26,8 +31,12 @@ struct OverviewScreen: View {
                             errorBanner(err)
                         }
 
-                        if store.vehicles.count > 1 {
-                            vehiclePicker
+                        if store.vehicles.count > 1 || !(store.state?.sortedChargers.isEmpty ?? true) {
+                            vehicleAndGuestBar
+                        }
+
+                        if let guest = store.state?.guest, guest.active {
+                            activeGuestCard(guest: guest)
                         }
 
                         if let vehicle = store.activeVehicle {
@@ -90,6 +99,25 @@ struct OverviewScreen: View {
                 if let v = store.activeVehicle {
                     ClimateTempSheet(store: store, vehicle: v)
                 }
+            }
+            .sheet(isPresented: $showMoreControlsSheet) {
+                if let v = store.activeVehicle {
+                    MoreControlsSheet(
+                        store: store,
+                        vehicle: v,
+                        onOpenTemp: {
+                            showMoreControlsSheet = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showClimateTempSheet = true }
+                        },
+                        onOpenLimit: {
+                            showMoreControlsSheet = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showChargeLimitSheet = true }
+                        }
+                    )
+                }
+            }
+            .sheet(isPresented: $showGuestSheet) {
+                GuestChargeSheet(store: store)
             }
         }
     }
@@ -164,38 +192,156 @@ struct OverviewScreen: View {
         .evCard(cornerRadius: 16, accent: EVColors.amber)
     }
 
-    private var vehiclePicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(store.vehicles) { v in
-                    let selected = v.id == store.activeVehicle?.id
-                    Button {
-                        store.selectVehicle(v.id)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "car.side.fill")
-                                .font(.caption)
-                            Text(v.name)
-                                .font(.subheadline.weight(.semibold))
-                            if let soc = v.soc {
-                                Text("\(Int(soc.rounded()))%")
-                                    .font(.caption.weight(.bold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(selected ? .white.opacity(0.9) : EVColors.emerald)
+    private var vehicleAndGuestBar: some View {
+        let guestActive = store.state?.guest?.active == true
+        return HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(store.vehicles) { v in
+                        let selected = v.id == store.activeVehicle?.id
+                        Button {
+                            store.selectVehicle(v.id)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "car.side.fill")
+                                    .font(.caption)
+                                Text(v.name)
+                                    .font(.subheadline.weight(.semibold))
+                                if let soc = v.soc {
+                                    Text("\(Int(soc.rounded()))%")
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(selected ? .white.opacity(0.9) : EVColors.emerald)
+                                }
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(selected ? .white : .primary)
+                            .background(
+                                selected ? AnyShapeStyle(EVColors.emerald) : AnyShapeStyle(Color.primary.opacity(0.07)),
+                                in: Capsule()
+                            )
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(selected ? .white : .primary)
-                        .background(
-                            selected ? AnyShapeStyle(EVColors.emerald) : AnyShapeStyle(Color.primary.opacity(0.07)),
-                            in: Capsule()
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+
+            if !(store.state?.sortedChargers.isEmpty ?? true) {
+                Button {
+                    if !guestActive {
+                        showGuestSheet = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.2.fill")
+                            .font(.caption)
+                        Text(guestActive ? "Gæst aktiv" : "Gæst")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(guestActive ? EVColors.emerald : .primary)
+                    .background(
+                        guestActive ? EVColors.emerald.opacity(0.18) : Color.primary.opacity(0.07),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(guestActive ? EVColors.emerald.opacity(0.6) : Color.primary.opacity(0.12), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
         }
+    }
+
+    private func activeGuestCard(guest: EVGuestChargeState) -> some View {
+        let isArmed = armedKey == "guest_stop"
+        let currency = guest.currency ?? store.state?.currency ?? "DKK"
+        let titleName: String = {
+            if let g = guest.guestName, !g.isEmpty, g.lowercased() != "gæst" {
+                return "Gæsteladning · \(g)"
+            }
+            return "Gæsteladning"
+        }()
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(titleName)
+                        .font(.subheadline.weight(.bold))
+                    Text("\(guest.chargerName ?? "Ladeboks") · \(guest.amps ?? 16) A")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    armOrRun(key: "guest_stop") {
+                        Task { await store.stopGuestCharge() }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isArmed ? "checkmark.circle.fill" : "stop.fill")
+                            .font(.caption)
+                        Text(isArmed ? "Bekræft \(armedSeconds)s" : "Stop")
+                            .font(.caption.weight(.bold))
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(isArmed ? EVColors.amber : EVColors.danger)
+                    .background(
+                        (isArmed ? EVColors.amber : EVColors.danger).opacity(0.16),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule().strokeBorder((isArmed ? EVColors.amber : EVColors.danger).opacity(0.55), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                guestMetric(label: "Effekt", value: EVFormat.kw(guest.powerKw), tint: EVColors.emerald)
+                guestMetric(
+                    label: "Leveret",
+                    value: EVFormat.kwh(guest.kwhDelivered),
+                    tint: .primary
+                )
+                guestMetric(label: "Beløb", value: EVFormat.money(guest.costAccrued, currency: currency), tint: EVColors.cyan)
+            }
+
+            if let maxK = guest.maxKwh, maxK > 0 {
+                let pct = min(1.0, max(0.0, guest.kwhDelivered / maxK))
+                ProgressView(value: pct)
+                    .tint(EVColors.emerald)
+            }
+        }
+        .padding(14)
+        .evCard(cornerRadius: 20, accent: EVColors.emerald)
+    }
+
+    private func guestMetric(label: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     // MARK: - Hero Bilkort
@@ -324,22 +470,47 @@ struct OverviewScreen: View {
         }
     }
 
-    // MARK: - Bil-kommandolinje
+    // MARK: - Original Tesla-app kommandolinje (Lås · Klima · Ladeport · Frunk · Bagklap · Mere) med 2-trins 5s bekræftelse
+
+    private func armOrRun(key: String, action: @escaping () -> Void) {
+        if armedKey == key {
+            armedTask?.cancel()
+            armedKey = nil
+            armedSeconds = 0
+            action()
+            return
+        }
+        armedTask?.cancel()
+        armedKey = key
+        armedSeconds = 5
+        armedTask = Task { @MainActor in
+            for sec in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedKey == key else { return }
+                if sec == 0 {
+                    armedKey = nil
+                    armedSeconds = 0
+                } else {
+                    armedSeconds = sec
+                }
+            }
+        }
+    }
 
     private func quickCommandsBar(vehicle: EVVehicle) -> some View {
         let locked = vehicle.telemetry?.locked ?? true
         let climateOn = vehicle.telemetry?.climateOn ?? false
         let defrostOn = vehicle.telemetry?.defrostOn ?? false
-        let sentryOn = vehicle.telemetry?.sentryMode ?? false
-        let chargeLimit = Int((vehicle.telemetry?.chargeLimitSoc ?? vehicle.targetSoc).rounded())
 
         return HStack(spacing: 4) {
-                commandCircle(
-                    symbol: locked ? "lock.fill" : "lock.open.fill",
-                    label: locked ? "Låst" : "Ulåst",
-                    active: !locked,
-                    tint: locked ? EVColors.muted : EVColors.amber
-                ) {
+            commandCircle(
+                key: "lock",
+                symbol: locked ? "lock.fill" : "lock.open.fill",
+                label: locked ? "Låst" : "Ulåst",
+                active: !locked,
+                tint: locked ? EVColors.emerald : EVColors.amber
+            ) {
+                armOrRun(key: "lock") {
                     Task {
                         if locked {
                             await store.sendVehicleCommand(
@@ -357,13 +528,16 @@ struct OverviewScreen: View {
                         }
                     }
                 }
+            }
 
-                commandCircle(
-                    symbol: "fan.fill",
-                    label: climateOn ? "Klima til" : "Klima",
-                    active: climateOn,
-                    tint: EVColors.cyan
-                ) {
+            commandCircle(
+                key: "climate",
+                symbol: defrostOn ? "flame.fill" : "fan.fill",
+                label: climateOn ? "Klima" : "Klima",
+                active: climateOn,
+                tint: defrostOn ? EVColors.amber : EVColors.cyan
+            ) {
+                armOrRun(key: "climate") {
                     Task {
                         await store.sendVehicleCommand(
                             climateOn ? "climate_off" : "climate_on",
@@ -372,97 +546,115 @@ struct OverviewScreen: View {
                         )
                     }
                 }
-                .onLongPressGesture { showClimateTempSheet = true }
-
-                commandCircle(
-                    symbol: "windshield.front.and.heat.waves",
-                    label: "Afrim",
-                    active: defrostOn,
-                    tint: EVColors.amber
-                ) {
-                    Task {
-                        await store.sendVehicleCommand(
-                            defrostOn ? "defrost_off" : "defrost_on",
-                            for: vehicle,
-                            successLabel: defrostOn ? "Afrimning slukket" : "Afrimning startet"
-                        )
-                    }
-                }
-
-                commandCircle(
-                    symbol: "shield.lefthalf.filled",
-                    label: "Sentry",
-                    active: sentryOn,
-                    tint: EVColors.danger
-                ) {
-                    Task {
-                        await store.sendVehicleCommand(
-                            sentryOn ? "sentry_off" : "sentry_on",
-                            for: vehicle,
-                            successLabel: sentryOn ? "Sentry slukket" : "Sentry aktiveret"
-                        )
-                    }
-                }
-
-                commandCircle(
-                    symbol: "thermometer.medium",
-                    label: "Temp",
-                    active: false,
-                    tint: EVColors.cyan
-                ) {
-                    showClimateTempSheet = true
-                }
-
-                commandCircle(
-                    symbol: "arrow.clockwise",
-                    label: "Opdatér",
-                    active: false,
-                    tint: EVColors.emerald
-                ) {
-                    Task { await store.syncVehicle(vehicle, wake: true) }
-                }
-
-                Button {
-                    showChargeLimitSheet = true
-                } label: {
-                    VStack(spacing: 3) {
-                        Text("\(chargeLimit)%")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(EVColors.emerald)
-                            .frame(width: 40, height: 40)
-                            .background(EVColors.emerald.opacity(0.15), in: Circle())
-                            .overlay(Circle().strokeBorder(EVColors.emerald.opacity(0.55), lineWidth: 1.2))
-                        Text("Grænse")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(EVColors.emerald)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
             }
-            .padding(.vertical, 10)
-            .padding(.horizontal, 8)
-            .evCard(cornerRadius: 24)
-            .disabled(store.isBusyCommand)
+
+            commandCircle(
+                key: "port",
+                symbol: "bolt.car.fill",
+                label: "Ladeport",
+                active: vehicle.isEffectivelyPlugged,
+                tint: EVColors.emerald
+            ) {
+                armOrRun(key: "port") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            "open_charge_port",
+                            for: vehicle,
+                            successLabel: "Ladeport åbnet"
+                        )
+                    }
+                }
+            }
+
+            commandCircle(
+                key: "frunk",
+                symbol: "car.side.fill",
+                label: "Frunk",
+                active: false,
+                tint: EVColors.amber
+            ) {
+                armOrRun(key: "frunk") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            "open_frunk",
+                            for: vehicle,
+                            sensitiveReason: "Åbn frunk på \(vehicle.name)",
+                            successLabel: "Frunk åbnet"
+                        )
+                    }
+                }
+            }
+
+            commandCircle(
+                key: "trunk",
+                symbol: "car.rear.fill",
+                label: "Bagklap",
+                active: false,
+                tint: EVColors.amber
+            ) {
+                armOrRun(key: "trunk") {
+                    Task {
+                        await store.sendVehicleCommand(
+                            "open_trunk",
+                            for: vehicle,
+                            successLabel: "Bagagerum aktiveret"
+                        )
+                    }
+                }
+            }
+
+            commandCircle(
+                key: "more",
+                symbol: "ellipsis",
+                label: "Mere",
+                active: showMoreControlsSheet,
+                tint: EVColors.cyan
+            ) {
+                showMoreControlsSheet = true
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 8)
+        .evCard(cornerRadius: 24)
+        .disabled(store.isBusyCommand)
     }
 
-    private func commandCircle(symbol: String, label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    private func commandCircle(key: String, symbol: String, label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        let isArmed = armedKey == key
+        return Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(active ? tint : .primary.opacity(0.84))
-                    .frame(width: 40, height: 40)
-                    .background(active ? tint.opacity(0.18) : Color.primary.opacity(0.06), in: Circle())
-                    .overlay(Circle().strokeBorder(active ? tint.opacity(0.6) : Color.clear, lineWidth: 1.2))
-                Text(label)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(active ? tint : .secondary)
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: isArmed ? "checkmark" : symbol)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(isArmed ? EVColors.amber : (active ? tint : .primary.opacity(0.84)))
+                        .frame(width: 42, height: 42)
+                        .background(
+                            isArmed ? EVColors.amber.opacity(0.2) : (active ? tint.opacity(0.18) : Color.primary.opacity(0.06)),
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle().strokeBorder(
+                                isArmed ? EVColors.amber : (active ? tint.opacity(0.6) : Color.clear),
+                                lineWidth: isArmed ? 1.8 : 1.2
+                            )
+                        )
+
+                    if isArmed && armedSeconds > 0 {
+                        Text("\(armedSeconds)s")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(EVColors.amber, in: Capsule())
+                            .offset(x: 4, y: -3)
+                    }
+                }
+                Text(isArmed ? "Bekræft" : label)
+                    .font(.system(size: 10, weight: isArmed ? .bold : .medium))
+                    .foregroundStyle(isArmed ? EVColors.amber : (active ? tint : .secondary))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                    .minimumScaleFactor(0.82)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -1104,6 +1296,7 @@ struct ChargeLimitSheet: View {
     }
 }
 
+
 struct ClimateTempSheet: View {
     let store: EVStore
     let vehicle: EVVehicle
@@ -1148,5 +1341,404 @@ struct ClimateTempSheet: View {
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+// MARK: - Mere bilkontrol-sheet (med 2-trins 5s bekræftelse)
+
+struct MoreControlsSheet: View {
+    let store: EVStore
+    let vehicle: EVVehicle
+    let onOpenTemp: () -> Void
+    let onOpenLimit: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var armedKey: String?
+    @State private var armedSeconds: Int = 0
+    @State private var armedTask: Task<Void, Never>?
+
+    private func armOrRun(key: String, action: @escaping () -> Void) {
+        if armedKey == key {
+            armedTask?.cancel()
+            armedKey = nil
+            armedSeconds = 0
+            action()
+            return
+        }
+        armedTask?.cancel()
+        armedKey = key
+        armedSeconds = 5
+        armedTask = Task { @MainActor in
+            for sec in stride(from: 4, through: 0, by: -1) {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, armedKey == key else { return }
+                if sec == 0 {
+                    armedKey = nil
+                    armedSeconds = 0
+                } else {
+                    armedSeconds = sec
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        let defrostOn = vehicle.telemetry?.defrostOn ?? false
+        let sentryOn = vehicle.telemetry?.sentryMode ?? false
+        let chargeLimit = Int((vehicle.telemetry?.chargeLimitSoc ?? vehicle.targetSoc).rounded())
+
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                    moreTile(
+                        key: "defrost",
+                        symbol: "windshield.front.and.heat.waves",
+                        title: "Max Afrimning",
+                        subtitle: defrostOn ? "Aktiv" : "Fra",
+                        active: defrostOn,
+                        tint: EVColors.amber
+                    ) {
+                        armOrRun(key: "defrost") {
+                            Task {
+                                await store.sendVehicleCommand(
+                                    defrostOn ? "defrost_off" : "defrost_on",
+                                    for: vehicle,
+                                    successLabel: defrostOn ? "Afrimning slukket" : "Afrimning startet"
+                                )
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "sentry",
+                        symbol: "shield.lefthalf.filled",
+                        title: "Sentry Mode",
+                        subtitle: sentryOn ? "Aktiv" : "Fra",
+                        active: sentryOn,
+                        tint: EVColors.danger
+                    ) {
+                        armOrRun(key: "sentry") {
+                            Task {
+                                await store.sendVehicleCommand(
+                                    sentryOn ? "sentry_off" : "sentry_on",
+                                    for: vehicle,
+                                    successLabel: sentryOn ? "Sentry slukket" : "Sentry aktiveret"
+                                )
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "flash",
+                        symbol: "sun.max.fill",
+                        title: "Blink lys",
+                        subtitle: "Find bil",
+                        active: false,
+                        tint: EVColors.amber
+                    ) {
+                        armOrRun(key: "flash") {
+                            Task {
+                                await store.sendVehicleCommand("flash", for: vehicle, successLabel: "Blinkede med lygter")
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "honk",
+                        symbol: "speaker.wave.3.fill",
+                        title: "Dyt horn",
+                        subtitle: "Lydsignal",
+                        active: false,
+                        tint: EVColors.amber
+                    ) {
+                        armOrRun(key: "honk") {
+                            Task {
+                                await store.sendVehicleCommand("honk", for: vehicle, successLabel: "Dyttede")
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "vent",
+                        symbol: "wind",
+                        title: "Luft vinduer",
+                        subtitle: "Åbn på klem",
+                        active: false,
+                        tint: EVColors.cyan
+                    ) {
+                        armOrRun(key: "vent") {
+                            Task {
+                                await store.sendVehicleCommand("vent_windows", for: vehicle, successLabel: "Vinduer sat på klem")
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "close_win",
+                        symbol: "rectangle.portrait.and.arrow.right",
+                        title: "Luk vinduer",
+                        subtitle: "Luk alle ruder",
+                        active: false,
+                        tint: EVColors.emerald
+                    ) {
+                        armOrRun(key: "close_win") {
+                            Task {
+                                await store.sendVehicleCommand("close_windows", for: vehicle, successLabel: "Vinduer lukkes")
+                            }
+                        }
+                    }
+
+                    moreTile(
+                        key: "temp",
+                        symbol: "thermometer.medium",
+                        title: "Temperatur",
+                        subtitle: "\(Int((vehicle.telemetry?.driverTempC ?? 21).rounded())) °C",
+                        active: false,
+                        tint: EVColors.cyan,
+                        action: onOpenTemp
+                    )
+
+                    moreTile(
+                        key: "limit",
+                        symbol: "gauge.with.needle",
+                        title: "Ladeloft",
+                        subtitle: "\(chargeLimit) %",
+                        active: chargeLimit >= 95,
+                        tint: EVColors.emerald,
+                        action: onOpenLimit
+                    )
+
+                    moreTile(
+                        key: "sync",
+                        symbol: "arrow.clockwise",
+                        title: "Væk & opdatér",
+                        subtitle: "Frisk status",
+                        active: false,
+                        tint: EVColors.emerald
+                    ) {
+                        armOrRun(key: "sync") {
+                            Task {
+                                await store.syncVehicle(vehicle, wake: true)
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("Mere · \(vehicle.name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Luk") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func moreTile(
+        key: String,
+        symbol: String,
+        title: String,
+        subtitle: String,
+        active: Bool,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isArmed = armedKey == key
+        return Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Image(systemName: isArmed ? "checkmark.circle.fill" : symbol)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(isArmed ? EVColors.amber : (active ? tint : .primary))
+                    Spacer()
+                    if isArmed && armedSeconds > 0 {
+                        Text("\(armedSeconds)s")
+                            .font(.caption2.weight(.heavy))
+                            .monospacedDigit()
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(EVColors.amber, in: Capsule())
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isArmed ? "Bekræft \(title.lowercased())" : title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isArmed ? EVColors.amber : .primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isArmed ? EVColors.amber.opacity(0.16) : (active ? tint.opacity(0.14) : Color.primary.opacity(0.06)),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(isArmed ? EVColors.amber : (active ? tint.opacity(0.55) : Color.primary.opacity(0.1)), lineWidth: isArmed ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Gæsteladning Sheet
+
+struct GuestChargeSheet: View {
+    let store: EVStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var guestName: String = "Gæst"
+    @State private var selectedChargerID: String = ""
+    @State private var amps: Double = 16
+    @State private var maxKwh: Double? = nil
+    @State private var useFixedPrice: Bool = false
+    @State private var fixedPriceText: String = "2.50"
+    @State private var autoStopOnUnplug: Bool = true
+    @State private var submitting: Bool = false
+
+    private let quickNames = ["Gæst", "Familie", "Besøg", "Håndværker"]
+    private let quickLimits: [(String, Double?)] = [
+        ("Ubegrænset", nil),
+        ("10 kWh", 10),
+        ("20 kWh", 20),
+        ("30 kWh", 30),
+        ("50 kWh", 50),
+    ]
+
+    var body: some View {
+        let chargers = store.state?.sortedChargers ?? []
+        let activeCh = chargers.first(where: { $0.id == selectedChargerID }) ?? chargers.first
+        let minA = max(6.0, activeCh?.minCurrent ?? 6.0)
+        let maxA = max(minA, activeCh?.maxCurrent ?? 16.0)
+
+        NavigationStack {
+            Form {
+                Section("Hvem lader?") {
+                    TextField("Gæstens navn", text: $guestName)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickNames, id: \.self) { name in
+                                Button(name) { guestName = name }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        guestName == name ? EVColors.cyan.opacity(0.2) : Color.primary.opacity(0.07),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(guestName == name ? EVColors.cyan : .secondary)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                if chargers.count > 1 {
+                    Section("Ladeboks") {
+                        Picker("Ladeboks", selection: $selectedChargerID) {
+                            ForEach(chargers) { ch in
+                                Text(ch.name).tag(ch.id)
+                            }
+                        }
+                    }
+                }
+
+                Section("Ladestrøm & loft") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Strømstyrke")
+                            Spacer()
+                            Text("\(Int(amps.rounded())) A")
+                                .font(.headline)
+                                .monospacedDigit()
+                                .foregroundStyle(EVColors.emerald)
+                        }
+                        Slider(value: $amps, in: minA...maxA, step: 1)
+                            .tint(EVColors.emerald)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(quickLimits, id: \.0) { item in
+                                let selected = maxKwh == item.1
+                                Button(item.0) { maxKwh = item.1 }
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        selected ? EVColors.emerald.opacity(0.2) : Color.primary.opacity(0.07),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(selected ? EVColors.emerald : .secondary)
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+
+                Section("Afregningspris") {
+                    Toggle("Fast kr/kWh-pris", isOn: $useFixedPrice)
+                    if useFixedPrice {
+                        HStack {
+                            Text("Pris pr. kWh")
+                            Spacer()
+                            TextField("2.50", text: $fixedPriceText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 80)
+                            Text(store.state?.currency ?? "DKK")
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let now = store.state?.priceNow {
+                        HStack {
+                            Text("Følger aktuel elpris")
+                            Spacer()
+                            Text(EVFormat.price(now, currency: store.state?.currency ?? "DKK"))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Toggle("Stop automatisk når kablet tages ud", isOn: $autoStopOnUnplug)
+                }
+            }
+            .navigationTitle("Start gæsteladning")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(submitting ? "Starter…" : "Start nu") {
+                        submitting = true
+                        let priceVal: Double? = useFixedPrice ? Double(fixedPriceText.replacingOccurrences(of: ",", with: ".")) : nil
+                        Task {
+                            await store.startGuestCharge(
+                                chargerID: selectedChargerID.isEmpty ? activeCh?.id : selectedChargerID,
+                                guestName: guestName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Gæst" : guestName,
+                                amps: Int(amps.rounded()),
+                                maxKwh: maxKwh,
+                                priceOverride: priceVal,
+                                autoStopOnUnplug: autoStopOnUnplug
+                            )
+                            submitting = false
+                            dismiss()
+                        }
+                    }
+                    .disabled(submitting || chargers.isEmpty)
+                }
+            }
+            .onAppear {
+                if selectedChargerID.isEmpty, let first = chargers.first {
+                    selectedChargerID = first.id
+                    amps = max(6.0, first.maxCurrent ?? 16.0)
+                }
+            }
+        }
     }
 }
