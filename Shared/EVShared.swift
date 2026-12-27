@@ -8,7 +8,11 @@ enum EVShared {
     static let homeWidgetKind = "EVLedgerHomeWidget"
     static let lockWidgetKind = "EVLedgerLockWidget"
 
-    static let defaults: UserDefaults = UserDefaults(suiteName: appGroup) ?? .standard
+    static var hasAppGroup: Bool {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) != nil
+    }
+
+    static let defaults: UserDefaults = hasAppGroup ? (UserDefaults(suiteName: appGroup) ?? .standard) : .standard
 
     static var containerURL: URL {
         if let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) {
@@ -21,10 +25,6 @@ enum EVShared {
         let dir = containerURL.appendingPathComponent("evledger-cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
-    }
-
-    static var hasAppGroup: Bool {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup) != nil
     }
 }
 

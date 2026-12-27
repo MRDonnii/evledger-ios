@@ -180,14 +180,15 @@ struct EVLockOverlayView: View {
                         } label: {
                             Label("Lås op med \(EVBiometry.name)", systemImage: EVBiometry.symbol)
                                 .font(.headline)
-                                .frame(maxWidth: 280, minHeight: 50)
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: 280, minHeight: 52)
+                                .background(
+                                    LinearGradient(colors: [EVColors.emerald, EVColors.cyan], startPoint: .leading, endPoint: .trailing),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                        .background(
-                            LinearGradient(colors: [EVColors.emerald, EVColors.cyan], startPoint: .leading, endPoint: .trailing),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        )
+                        .buttonStyle(EVPressButtonStyle(cornerRadius: 16))
                         .disabled(lock.authenticating)
 
                         if let msg = lock.message {

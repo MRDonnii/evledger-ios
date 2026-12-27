@@ -77,6 +77,19 @@ extension View {
     }
 }
 
+/// Responsiv knapstil med 100 % trykflade (også i ScrollView) og tydelig tryk-feedback.
+struct EVPressButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 15
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.975 : 1.0)
+            .opacity(configuration.isPressed ? 0.84 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
 /// Genbrugelig animeret batteriring til både Overblik og Widgets.
 struct EVBatteryRing: View {
     let soc: Int

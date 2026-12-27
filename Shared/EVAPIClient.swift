@@ -75,7 +75,7 @@ final class EVAPIClient: Sendable {
         if let apiKey, !apiKey.isEmpty {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         } else if let sessionToken, !sessionToken.isEmpty {
-            req.setValue("evledger_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+            req.setValue("evledger_session=\(sessionToken); evledger_v2_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
         }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -183,7 +183,10 @@ final class EVAPIClient: Sendable {
             if let ks = k as? String, let vs = v as? String { headers[ks] = vs }
         }
         let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: url)
-        return cookies.first(where: { $0.name == "evledger_session" })?.value
+        if let c = cookies.first(where: { $0.name == "evledger_session" || $0.name == "evledger_v2_session" }) {
+            return c.value
+        }
+        return nil
     }
 
     // MARK: - Læse-endpoints
@@ -243,7 +246,7 @@ final class EVAPIClient: Sendable {
         if let apiKey, !apiKey.isEmpty {
             req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         } else if let sessionToken, !sessionToken.isEmpty {
-            req.setValue("evledger_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
+            req.setValue("evledger_session=\(sessionToken); evledger_v2_session=\(sessionToken)", forHTTPHeaderField: "Cookie")
         }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),

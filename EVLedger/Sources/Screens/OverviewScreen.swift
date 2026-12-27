@@ -667,8 +667,9 @@ struct OverviewScreen: View {
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .strokeBorder(active ? tint.opacity(0.7) : Color.primary.opacity(0.07), lineWidth: active ? 1.4 : 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 15))
         .disabled(store.isBusyCommand)
     }
 
@@ -748,11 +749,12 @@ struct OverviewScreen: View {
                     } label: {
                         Label("Ja, udnyt billig nat", systemImage: "checkmark.circle.fill")
                             .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 42)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 12))
+                            .contentShape(RoundedRectangle(cornerRadius: 12))
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.white)
-                    .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 12))
+                    .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
 
                     Button {
                         Task { await store.answerCheapFill(for: vehicle, night: suggestion.night, yes: false) }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 3-trins førstegangsopsætning: Serverforbindelse → Login / API-nøgle → Face ID.
 struct OnboardingView: View {
@@ -23,6 +24,11 @@ struct OnboardingView: View {
 
     @State private var enableFaceID = true
     @State private var enableSensitiveFaceID = true
+    @State private var finishError: String?
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,6 +53,7 @@ struct OnboardingView: View {
                     }
                     .padding(20)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .navigationBarHidden(true)
         }
@@ -127,18 +134,20 @@ struct OnboardingView: View {
             }
 
             Button {
+                dismissKeyboard()
                 Task { await testConnection() }
             } label: {
-                HStack {
+                HStack(spacing: 8) {
                     if isTesting { ProgressView().tint(.white) }
                     Text(isTesting ? "Tester forbindelse..." : "Test og fortsæt")
                         .font(.headline)
                 }
-                .frame(maxWidth: .infinity, minHeight: 50)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .buttonStyle(EVPressButtonStyle())
             .disabled(isTesting || (homeURL.trimmingCharacters(in: .whitespaces).isEmpty && outsideURL.trimmingCharacters(in: .whitespaces).isEmpty))
         }
     }
@@ -235,23 +244,33 @@ struct OnboardingView: View {
             }
 
             HStack(spacing: 12) {
-                Button("Tilbage") { step = 1 }
-                    .buttonStyle(.bordered)
-                    .frame(height: 50)
+                Button {
+                    dismissKeyboard()
+                    step = 1
+                } label: {
+                    Text("Tilbage")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 84, minHeight: 52)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(EVPressButtonStyle())
 
                 Button {
+                    dismissKeyboard()
                     Task { await signIn() }
                 } label: {
-                    HStack {
+                    HStack(spacing: 8) {
                         if isSigningIn { ProgressView().tint(.white) }
-                        Text(mfaTicket != nil ? "Bekræft kode" : "Log ind")
+                        Text(mfaTicket != nil ? "Bekræft kode" : (isSigningIn ? "Logger ind..." : "Log ind"))
                             .font(.headline)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 52)
+                    .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .background(EVColors.emerald, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .buttonStyle(EVPressButtonStyle())
                 .disabled(isSigningIn)
             }
         }
@@ -283,11 +302,16 @@ struct OnboardingView: View {
                 } else {
                     result = try await client.login(username: username.trimmingCharacters(in: .whitespaces), password: password)
                 }
-                if let key = result.apiKey { EVKeychain.set(key, for: .apiKey) }
-                if let cookie = result.sessionCookie { EVKeychain.set(cookie, for: .sessionToken) }
+                let savedKey = (result.apiKey != nil) ? EVKeychain.set(result.apiKey, for: .apiKey) : false
+                let savedCookie = (result.sessionCookie != nil) ? EVKeychain.set(result.sessionCookie, for: .sessionToken) : false
+                guard savedKey || savedCookie else {
+                    authError = "Login godkendt, men serveren returnerede ingen session eller API-nøgle. Prøv igen eller brug en API-nøgle."
+                    return
+                }
                 EVSharedSettings.username = result.user?.username ?? username
                 EVSharedSettings.userRole = result.user?.role ?? "family"
                 mfaTicket = nil
+                finishError = nil
                 step = 3
             }
         } catch EVAPIError.mfaRequired(let ticket) {
@@ -321,24 +345,55 @@ struct OnboardingView: View {
             Toggle("Kræv \(EVBiometry.name) til følsomme handlinger (lås bil op, genstart ladeboks)", isOn: $enableSensitiveFaceID)
                 .tint(EVColors.emerald)
 
-            Button {
-                EVSharedSettings.faceIDLock = enableFaceID
-                EVSharedSettings.requireAuthForSensitive = enableSensitiveFaceID
-                EVSharedSettings.hideInSwitcher = true
-                EVSharedSettings.onboardingDone = true
-                store.lock.reloadSettings()
-                store.start()
-            } label: {
-                Text("Færdig · Åbn EV Ledger")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity, minHeight: 52)
+            if let finishError {
+                Text(finishError)
+                    .font(.footnote)
+                    .foregroundStyle(EVColors.danger)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .background(
-                LinearGradient(colors: [EVColors.emerald, EVColors.cyan], startPoint: .leading, endPoint: .trailing),
-                in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-            )
+
+            HStack(spacing: 12) {
+                Button {
+                    step = 2
+                } label: {
+                    Text("Tilbage")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 84, minHeight: 52)
+                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(EVPressButtonStyle())
+
+                Button {
+                    dismissKeyboard()
+                    if EVSharedSettings.homeURL.isEmpty && !homeURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                        EVSharedSettings.homeURL = homeURL
+                    }
+                    if EVSharedSettings.outsideURL.isEmpty && !outsideURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                        EVSharedSettings.outsideURL = outsideURL
+                    }
+                    guard EVSharedSettings.isConfigured else {
+                        finishError = "Login eller serveradresse mangler i Keychain — gå et trin tilbage og log ind igen."
+                        return
+                    }
+                    EVSharedSettings.faceIDLock = enableFaceID
+                    EVSharedSettings.requireAuthForSensitive = enableSensitiveFaceID
+                    EVSharedSettings.hideInSwitcher = true
+                    EVSharedSettings.onboardingDone = true
+                    store.lock.reloadSettings()
+                    store.start()
+                } label: {
+                    Text("Færdig · Åbn EV Ledger")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(
+                            LinearGradient(colors: [EVColors.emerald, EVColors.cyan], startPoint: .leading, endPoint: .trailing),
+                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(EVPressButtonStyle())
+            }
         }
     }
 }
