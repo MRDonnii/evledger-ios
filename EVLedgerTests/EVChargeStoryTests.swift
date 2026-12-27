@@ -158,6 +158,7 @@ final class EVChargeStoryTests: XCTestCase {
         let visible = try Activity.request(attributes: EVChargeAttributes(vehicleID: "v1", vehicleName: "Model 3", startedAt: real),
                                            content: .init(state: s, staleDate: real.addingTimeInterval(1800)), pushType: nil)
         XCTAssertEqual(visible.activityState, .active)
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             s.phase = .planned
             s.start = real.addingTimeInterval(9 * 3600)
@@ -169,6 +170,7 @@ final class EVChargeStoryTests: XCTestCase {
             await later.end(nil, dismissalPolicy: .immediate)
             XCTAssertFalse(Activity<EVChargeAttributes>.activities.contains { $0.activityState == .pending })
         }
+        #endif
         // Hold appen i live, så der kan tages et billede af Dynamic Island fra en anden app. Planlægningen ovenfor
         // skal ske før ventetiden: iOS afviser den, når appen ligger i baggrunden.
         if ProcessInfo.processInfo.environment["EV_LIVE"] == "hold" { try await Task.sleep(for: .seconds(60)) }
