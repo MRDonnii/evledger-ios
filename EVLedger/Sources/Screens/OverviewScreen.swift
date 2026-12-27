@@ -333,8 +333,7 @@ struct OverviewScreen: View {
         let sentryOn = vehicle.telemetry?.sentryMode ?? false
         let chargeLimit = Int((vehicle.telemetry?.chargeLimitSoc ?? vehicle.targetSoc).rounded())
 
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+        return HStack(spacing: 4) {
                 commandCircle(
                     symbol: locked ? "lock.fill" : "lock.open.fill",
                     label: locked ? "Låst" : "Ulåst",
@@ -344,14 +343,14 @@ struct OverviewScreen: View {
                     Task {
                         if locked {
                             await store.sendVehicleCommand(
-                                "door_unlock",
+                                "unlock",
                                 for: vehicle,
                                 sensitiveReason: "Lås \(vehicle.name) op",
                                 successLabel: "\(vehicle.name) låst op"
                             )
                         } else {
                             await store.sendVehicleCommand(
-                                "door_lock",
+                                "lock",
                                 for: vehicle,
                                 successLabel: "\(vehicle.name) låst"
                             )
@@ -426,43 +425,49 @@ struct OverviewScreen: View {
                 Button {
                     showChargeLimitSheet = true
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "battery.100percent")
-                            .foregroundStyle(EVColors.emerald)
+                    VStack(spacing: 3) {
                         Text("\(chargeLimit)%")
-                            .font(.subheadline.weight(.bold))
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
                             .monospacedDigit()
+                            .foregroundStyle(EVColors.emerald)
+                            .frame(width: 40, height: 40)
+                            .background(EVColors.emerald.opacity(0.15), in: Circle())
+                            .overlay(Circle().strokeBorder(EVColors.emerald.opacity(0.55), lineWidth: 1.2))
+                        Text("Grænse")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(EVColors.emerald)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 48)
-                    .background(EVColors.emerald.opacity(0.14), in: Capsule())
-                    .overlay(Capsule().strokeBorder(EVColors.emerald.opacity(0.45), lineWidth: 1.2))
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
             }
-            .padding(.horizontal, 2)
-        }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 10)
-        .evCard(cornerRadius: 24)
-        .disabled(store.isBusyCommand)
+            .padding(.vertical, 10)
+            .padding(.horizontal, 8)
+            .evCard(cornerRadius: 24)
+            .disabled(store.isBusyCommand)
     }
 
     private func commandCircle(symbol: String, label: String, active: Bool, tint: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(active ? tint : .primary.opacity(0.82))
-                    .frame(width: 44, height: 44)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(active ? tint : .primary.opacity(0.84))
+                    .frame(width: 40, height: 40)
                     .background(active ? tint.opacity(0.18) : Color.primary.opacity(0.06), in: Circle())
-                    .overlay(Circle().strokeBorder(active ? tint.opacity(0.6) : Color.clear, lineWidth: 1.3))
+                    .overlay(Circle().strokeBorder(active ? tint.opacity(0.6) : Color.clear, lineWidth: 1.2))
                 Text(label)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(active ? tint : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 12))
     }
 
     // MARK: - Kontekstbevidst ladestyring (skjuler støj når bilen ikke er tilsluttet)
