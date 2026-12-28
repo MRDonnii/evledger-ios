@@ -3641,6 +3641,14 @@ private struct TeslaReleaseNotesSheet: View {
             Divider().overlay(Color.white.opacity(0.1))
 
             releaseNoteItem(
+                version: "1.0.13 — Live bilkort",
+                points: [
+                    "Nyt mørkt kort hvor du følger bilen live med retning, fart og kørerute. Skift til satellit med ét tryk.",
+                    "Slå ladestandere til og fra, og vis kun Superchargere, andre operatører eller lynladere på mindst 100 kW."
+                ]
+            )
+
+            releaseNoteItem(
                 version: "1.0.11 — Versionsnoter & ren menuscroll",
                 points: [
                     "Fjernet fastlåst bil-baggrund bag menulisten ved scroll, så kun bilen i toppen vises rent.",

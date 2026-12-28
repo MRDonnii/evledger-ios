@@ -1,383 +1,899 @@
-import SwiftUI
 import MapKit
+import SwiftUI
 
-/// Ægte Apple MapKit-ladekort med bilens live GPS-position, aktiv kørerute og alle danske AFIR-ladestandere + Tesla Superchargers med live kr/kWh-priser.
+/// Mørkt bilkort i stil med Teslas egen app: bilen live med retning og kørerute samt danske
+/// AFIR-ladestandere og Tesla Superchargers, der kan slås til og fra og filtreres.
 struct MapScreen: View {
     let store: EVStore
 
-    @State private var camera: MapCameraPosition = .automatic
-    @State private var visibleCenter: CLLocationCoordinate2D?
-    @State private var visibleSpanLat: Double = 0.16
-    @State private var lastFetchedCenter: CLLocationCoordinate2D?
-    @State private var mapMovedNeedsFetch = false
-    @State private var fastOnly = false
-    @State private var searchText = ""
-    @State private var selectedStation: EVMapStation?
-    @State private var isLoadingChargers = false
+    @State private var model = LiveMapModel()
+    @AppStorage("map.showChargers") private var showChargers = true
+    @AppStorage("map.satellite") private var satellite = false
+    @AppStorage("map.stationKind") private var kind: EVStationKind = .all
+    @AppStorage("map.fastOnly") private var fastOnly = false
 
-    private var vehicleCoord: CLLocationCoordinate2D? {
-        guard let lat = store.activeVehicle?.telemetry?.latitude,
-              let lon = store.activeVehicle?.telemetry?.longitude,
-              abs(lat) > 0.1 || abs(lon) > 0.1 else {
-            return nil
+    @State private var searchText = ""
+    @State private var activeQuery = ""
+    @State private var visibleStations: [EVMapStation] = []
+    @State private var isZoomedOut = false
+    @State private var selectedStation: EVMapStation?
+    @State private var isLoading = false
+    @State private var fetchTask: Task<Void, Never>?
+    @State private var fetchedCenter: CLLocationCoordinate2D?
+    @State private var fetchedRadiusKm = 0.0
+    /// Hvor langt ud stationerne faktisk rækker. Mindre end radius, når serveren kun sender de nærmeste.
+    @State private var coverageKm = 0.0
+
+    private var vehicle: EVVehicle? { store.activeVehicle }
+    private var isDriving: Bool { vehicle?.telemetry?.isDriving == true }
+
+    var body: some View {
+        ZStack {
+            mapCanvas
+            controls
         }
-        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+        .onAppear {
+            model.update(vehicle: vehicle)
+            refreshVisibleStations()
+            if showChargers { loadStations() }
+        }
+        .onDisappear { model.pause() }
+        .onChange(of: store.activeVehicle) { _, newVehicle in
+            model.update(vehicle: newVehicle)
+            viewportSettled()
+        }
+        .onChange(of: showChargers) { _, isOn in
+            selectedStation = nil
+            refreshVisibleStations()
+            if isOn { loadStations() }
+        }
+        .onChange(of: kind) { filterChanged() }
+        .onChange(of: fastOnly) { filterChanged() }
     }
 
-    private var activeRouteCoords: [CLLocationCoordinate2D] {
-        (store.activeVehicle?.activeTripRoute ?? []).compactMap { pair in
-            guard pair.count >= 2 else { return nil }
-            return CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
+    private var mapCanvas: some View {
+        LiveMapCanvas(
+            model: model,
+            stations: visibleStations,
+            compactPins: isZoomedOut,
+            selectedID: selectedStation?.id,
+            satellite: satellite,
+            isLive: TelemetryAge.isLive(vehicle),
+            carName: vehicle?.name ?? "Bil",
+            carBadge: carBadge,
+            hasHeading: vehicle?.telemetry?.heading != nil,
+            onSelect: { station in
+                Haptic.tap()
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { selectedStation = station }
+            },
+            onSettled: viewportSettled
+        )
+    }
+
+    private var carBadge: String {
+        guard let vehicle else { return "" }
+        let soc = "\(vehicle.displaySoc) %"
+        guard isDriving else { return soc }
+        return "\(Int((vehicle.telemetry?.speedKmh ?? 0).rounded())) km/t · \(soc)"
+    }
+
+    // MARK: - Betjening oven på kortet
+
+    private var controls: some View {
+        VStack(spacing: 12) {
+            if showChargers {
+                MapFilterBar(
+                    searchText: $searchText,
+                    kind: $kind,
+                    fastOnly: $fastOnly,
+                    onSearch: { search(searchText) },
+                    onClear: {
+                        searchText = ""
+                        search("")
+                    }
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .bottom) {
+                if showChargers { stationStatus }
+                Spacer()
+                buttonColumn
+            }
+            bottomCard
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var buttonColumn: some View {
+        VStack(spacing: 10) {
+            MapRoundButton(
+                symbol: "bolt.fill",
+                label: showChargers ? "Skjul ladestandere" : "Vis ladestandere",
+                fill: showChargers ? MapPalette.tesla : nil
+            ) {
+                withAnimation(.easeInOut(duration: 0.22)) { showChargers.toggle() }
+            }
+            MapRoundButton(
+                symbol: satellite ? "map.fill" : "globe.europe.africa.fill",
+                label: satellite ? "Skift til mørkt kort" : "Skift til satellit"
+            ) {
+                satellite.toggle()
+            }
+            FollowButton(model: model, isDriving: isDriving) {
+                if model.isFollowing {
+                    model.stopFollowing()
+                } else if model.car == nil {
+                    store.showToast("Bilen har ingen GPS-position endnu", isError: true)
+                } else {
+                    selectedStation = nil
+                    model.startFollowing(driving: isDriving)
+                }
+            }
+        }
+    }
+
+    private var stationStatus: some View {
+        HStack(spacing: 6) {
+            if isLoading { ProgressView().controlSize(.mini) }
+            Text(stationStatusText)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(2)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 6)
+        .background(MapPalette.panel, in: Capsule())
+    }
+
+    private var stationStatusText: String {
+        if store.mapError != nil { return "Ladestandere kunne ikke hentes" }
+        let count = store.mapStations.count
+        if store.mapTotalInRadius > count { return "De \(count) nærmeste af \(store.mapTotalInRadius)" }
+        return "\(count) ladestandere"
+    }
+
+    @ViewBuilder
+    private var bottomCard: some View {
+        if let station = selectedStation {
+            MapStationCard(station: station, currency: store.state?.currency ?? "DKK") {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { selectedStation = nil }
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let vehicle {
+            MapVehicleCard(vehicle: vehicle)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    // MARK: - Ladestandere
+
+    private func filterChanged() {
+        if let station = selectedStation, !station.matches(kind: kind, fastOnly: fastOnly) { selectedStation = nil }
+        // Virker straks på det, der allerede er hentet, mens serveren finder resten af området
+        refreshVisibleStations()
+        if showChargers { loadStations() }
+    }
+
+    private func refreshVisibleStations() {
+        isZoomedOut = model.span.latitudeDelta > 0.9
+        guard showChargers else {
+            visibleStations = []
+            return
+        }
+        visibleStations = store.mapStations.filter { station in
+            station.matches(kind: kind, fastOnly: fastOnly)
+                && model.isNearViewport(latitude: station.lat, longitude: station.lon)
+        }
+    }
+
+    private var viewportRadiusKm: Double {
+        let height = model.span.latitudeDelta * 111
+        let width = model.span.longitudeDelta * 111 * cos(model.center.latitude * .pi / 180)
+        return hypot(height, width) / 2
+    }
+
+    /// Henter igen, når udsnittet når ud over det hentede område. Ikke under en tekstsøgning, så træfferne bliver stående.
+    private func viewportSettled() {
+        refreshVisibleStations()
+        guard showChargers, activeQuery.isEmpty, fetchTask == nil else { return }
+        if let fetchedCenter {
+            let moved = LiveMapModel.meters(fetchedCenter, model.center) / 1000
+            let radius = viewportRadiusKm
+            let zoomedOut = radius > fetchedRadiusKm && fetchedRadiusKm < 199
+            if !zoomedOut && moved < max(radius * 0.4, coverageKm - radius) { return }
+        }
+        loadStations()
+    }
+
+    private func search(_ text: String) {
+        activeQuery = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        loadStations()
+    }
+
+    private func loadStations() {
+        fetchTask?.cancel()
+        let center = model.center
+        let radius = min(200, max(8, viewportRadiusKm * 1.4))
+        let query = activeQuery
+        let wantedKind = kind
+        let wantedFast = fastOnly
+        fetchedCenter = center
+        fetchedRadiusKm = radius
+        coverageKm = radius
+        isLoading = true
+        fetchTask = Task {
+            let response = await store.refreshMapChargers(
+                lat: center.latitude,
+                lon: center.longitude,
+                radiusKm: Int(radius.rounded()),
+                kind: wantedKind,
+                fastOnly: wantedFast,
+                query: query
+            )
+            guard !Task.isCancelled else { return }
+            fetchTask = nil
+            isLoading = false
+            if let response, let total = response.totalInRadius, total > response.stations.count {
+                coverageKm = response.stations.last?.distanceKm ?? radius
+            }
+            if !query.isEmpty, let response, response.resolvedPlace != nil,
+               let lat = response.centerLat, let lon = response.centerLon {
+                // Søgningen var et bynavn: flyt kortet derhen og vis alt omkring byen
+                let place = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+                activeQuery = ""
+                fetchedCenter = place
+                model.show(place, spanDegrees: 0.14)
+            }
+            // Kan kortet være flyttet videre, mens svaret var undervejs?
+            viewportSettled()
+        }
+    }
+}
+
+// MARK: - Fælles udseende
+
+private enum MapPalette {
+    static let panel = Color(red: 0.09, green: 0.094, blue: 0.102).opacity(0.95)
+    static let tesla = Color(red: 0.89, green: 0.10, blue: 0.22)
+    static let fast = Color(red: 0.01, green: 0.52, blue: 0.78)
+    static let normal = Color(red: 0.08, green: 0.50, blue: 0.24)
+    static let subtle = Color(white: 0.70)
+
+    static func pin(_ station: EVMapStation) -> Color {
+        if station.isSupercharger { return tesla }
+        return station.isFastCharger ? fast : normal
+    }
+}
+
+private enum Haptic {
+    @MainActor static func tap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+}
+
+private enum TelemetryAge {
+    /// Live = bilen kører, og målingen er frisk. Ellers må kortet ikke påstå, at det er live.
+    static func isLive(_ vehicle: EVVehicle?) -> Bool {
+        guard let telemetry = vehicle?.telemetry, telemetry.isDriving,
+              let updated = EVJSON.parseDate(telemetry.updatedAt) else { return false }
+        return Date().timeIntervalSince(updated) < 90
+    }
+}
+
+// MARK: - Selve kortet
+
+private struct LiveMapCanvas: View {
+    @Bindable var model: LiveMapModel
+    let stations: [EVMapStation]
+    let compactPins: Bool
+    let selectedID: String?
+    let satellite: Bool
+    let isLive: Bool
+    let carName: String
+    let carBadge: String
+    let hasHeading: Bool
+    let onSelect: (EVMapStation) -> Void
+    let onSettled: () -> Void
+
+    private var style: MapStyle {
+        if satellite {
+            return .hybrid(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false)
+        }
+        return .standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false)
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                Map(position: $camera) {
-                    if let coord = vehicleCoord, let v = store.activeVehicle {
-                        Annotation(v.name, coordinate: coord) {
-                            VStack(spacing: 2) {
-                                HStack(spacing: 4) {
-                                    Image(systemName: v.telemetry?.isDriving == true ? "car.side.fill" : "bolt.car.fill")
-                                        .font(.caption.weight(.bold))
-                                    Text("\(v.displaySoc)%")
-                                        .font(.caption.weight(.bold))
-                                        .monospacedDigit()
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .foregroundStyle(.white)
-                                .background(Color.black.opacity(0.88), in: Capsule())
-                                .overlay(Capsule().strokeBorder(EVColors.emerald, lineWidth: 1.6))
-                                .shadow(radius: 6)
+        Map(position: $model.camera) {
+            routeContent
+            stationContent
+            carContent
+        }
+        .mapStyle(style)
+        .mapControlVisibility(.hidden)
+        .onMapCameraChange(frequency: .continuous) { context in
+            model.viewportChanged(context)
+        }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            model.viewportChanged(context)
+            onSettled()
+        }
+        // Slipper bilen, så snart brugeren selv flytter kortet
+        .onChange(of: model.camera.positionedByUser) { _, byUser in
+            if byUser { model.stopFollowing() }
+        }
+        .ignoresSafeArea(edges: .top)
+    }
 
-                                Image(systemName: "arrowtriangle.down.fill")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(EVColors.emerald)
-                                    .offset(y: -3)
-                            }
-                        }
-                    }
-
-                    if activeRouteCoords.count >= 2 {
-                        MapPolyline(coordinates: activeRouteCoords)
-                            .stroke(EVColors.cyan, lineWidth: 4)
-                    }
-
-                    ForEach(store.mapStations) { st in
-                        Annotation(st.name, coordinate: CLLocationCoordinate2D(latitude: st.lat, longitude: st.lon)) {
-                            Button {
-                                selectedStation = st
-                            } label: {
-                                stationPin(st)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .onMapCameraChange(frequency: .onEnd) { context in
-                    let newCenter = context.region.center
-                    visibleCenter = newCenter
-                    visibleSpanLat = context.region.span.latitudeDelta
-                    if let prev = lastFetchedCenter {
-                        let distKm = hypot((newCenter.latitude - prev.latitude) * 111.0,
-                                           (newCenter.longitude - prev.longitude) * 62.0)
-                        if distKm > 3.5 {
-                            mapMovedNeedsFetch = true
-                        }
-                    }
-                }
-                .mapControls {
-                    MapCompass()
-                    MapScaleView()
-                    MapUserLocationButton()
-                }
-                .ignoresSafeArea(edges: .top)
-
-                // Top-overlay: antal ladestandere + "Søg i dette område" når kortet flyttes
-                VStack {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            if isLoadingChargers {
-                                ProgressView()
-                                    .scaleEffect(0.75)
-                            } else {
-                                Image(systemName: "bolt.circle.fill")
-                                    .foregroundStyle(EVColors.emerald)
-                            }
-                            Text("\(store.mapStations.count) ladestandere")
-                                .font(.caption.weight(.bold))
-                                .monospacedDigit()
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .shadow(radius: 4)
-
-                        if mapMovedNeedsFetch {
-                            Button {
-                                Task { await loadChargersAtVisibleRegion() }
-                            } label: {
-                                Label("Søg her", systemImage: "arrow.clockwise")
-                                    .font(.caption.weight(.bold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .foregroundStyle(.white)
-                                    .background(EVColors.emerald, in: Capsule())
-                                    .shadow(radius: 4)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 8)
-                    Spacer()
-                }
-
-                VStack(spacing: 10) {
-                    if let err = store.mapError, store.mapStations.isEmpty {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(EVColors.amber)
-                            Text(err)
-                                .font(.caption)
-                                .lineLimit(2)
-                            Spacer()
-                            Button("Prøv igen") {
-                                Task { await loadChargersAtVisibleRegion() }
-                            }
-                            .font(.caption.weight(.bold))
-                        }
-                        .padding(12)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    }
-
-                    if let st = selectedStation {
-                        stationCard(st)
-                    }
-                    bottomControls
-                }
-                .padding(14)
-            }
-            .navigationTitle("Kort & Ladere")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                if visibleCenter == nil {
-                    centerOnVehicle()
-                }
-                Task { await loadChargersAtVisibleRegion() }
-            }
+    @MapContentBuilder
+    private var routeContent: some MapContent {
+        if let line = model.routeLine {
+            MapPolyline(line).stroke(EVColors.cyan.opacity(0.22), lineWidth: 15)
+            MapPolyline(line).stroke(EVColors.cyan.opacity(0.45), lineWidth: 8)
+            MapPolyline(line).stroke(Color(red: 0.65, green: 0.95, blue: 0.99), lineWidth: 3.5)
+        }
+        if let end = model.routeEnd, let car = model.car {
+            MapPolyline(coordinates: [end, car]).stroke(EVColors.cyan.opacity(0.45), lineWidth: 8)
+            MapPolyline(coordinates: [end, car]).stroke(Color(red: 0.65, green: 0.95, blue: 0.99), lineWidth: 3.5)
         }
     }
 
-    private func stationPin(_ st: EVMapStation) -> some View {
-        let isSC = st.kind == "supercharger" || st.operatorName?.lowercased() == "tesla"
-        let isUltraFast = (st.maxKw ?? 0) >= 100 || st.fast
-        let isSelected = selectedStation?.id == st.id
-        let pinColor: Color = isSC ? EVColors.danger : (isUltraFast ? EVColors.cyan : EVColors.emerald)
-
-        return HStack(spacing: 3.5) {
-            Image(systemName: isSC ? "bolt.fill" : "ev.charger.fill")
-                .font(.system(size: 10.5, weight: .bold))
-            if let kw = st.maxKw, kw > 0 {
-                Text("\(Int(kw.rounded()))")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .monospacedDigit()
+    @MapContentBuilder
+    private var stationContent: some MapContent {
+        ForEach(stations) { station in
+            Annotation(
+                station.name,
+                coordinate: CLLocationCoordinate2D(latitude: station.lat, longitude: station.lon),
+                anchor: .center
+            ) {
+                StationPin(
+                    station: station,
+                    isSelected: station.id == selectedID,
+                    isCompact: compactPins,
+                    onTap: { onSelect(station) }
+                )
             }
-            if let pr = st.price {
-                Text(String(format: "%.2f", pr).replacingOccurrences(of: ".", with: ","))
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .monospacedDigit()
+        }
+        .annotationTitles(.hidden)
+    }
+
+    @MapContentBuilder
+    private var carContent: some MapContent {
+        if let car = model.car {
+            Annotation(carName, coordinate: car, anchor: .center) {
+                CarMarker(angle: model.angle, hasHeading: hasHeading, isLive: isLive, badge: carBadge)
+            }
+            .annotationTitles(.hidden)
+        }
+    }
+}
+
+private struct StationPin: View {
+    let station: EVMapStation
+    let isSelected: Bool
+    let isCompact: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            if isCompact && !isSelected {
+                Circle()
+                    .fill(MapPalette.pin(station))
+                    .frame(width: 13, height: 13)
+                    .overlay(Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1))
+                    .padding(8)
+                    .contentShape(Circle())
+            } else {
+                pill
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(station.name)
+    }
+
+    private var pill: some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 10.5, weight: .bold))
+            if let kw = station.maxKw, kw > 0 {
+                Text("\(Int(kw.rounded()))")
+                    .font(.system(size: 11, weight: .bold))
+            }
+            if let price = station.price {
+                Text(EVFormat.amount(price))
+                    .font(.system(size: 10, weight: .semibold))
                     .padding(.horizontal, 3.5)
                     .padding(.vertical, 1)
-                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 4))
+                    .background(.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 4))
             }
         }
+        .monospacedDigit()
+        .foregroundStyle(.white)
         .padding(.horizontal, 7)
         .padding(.vertical, 4.5)
-        .foregroundStyle(.white)
-        .background(pinColor, in: Capsule())
-        .overlay(
-            Capsule().strokeBorder(Color.white.opacity(isSelected ? 1.0 : 0.8), lineWidth: isSelected ? 2.2 : 1)
+        .background(MapPalette.pin(station), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(isSelected ? 1 : 0.7), lineWidth: isSelected ? 2.2 : 1))
+        .scaleEffect(isSelected ? 1.18 : 1)
+    }
+}
+
+// MARK: - Bilen
+
+private struct CarMarker: View {
+    let angle: Double
+    let hasHeading: Bool
+    let isLive: Bool
+    let badge: String
+
+    private var tint: Color { isLive ? EVColors.cyan : Color(white: 0.88) }
+
+    var body: some View {
+        ZStack {
+            if isLive { PulsingHalo(color: EVColors.cyan, size: 96) }
+            rotating
+                .rotationEffect(.degrees(angle))
+                .animation(.linear(duration: 0.6), value: angle)
+            badgeView.offset(y: 42)
+        }
+        .frame(width: 96, height: 96)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Bilen, \(badge)")
+    }
+
+    private var rotating: some View {
+        ZStack {
+            Circle()
+                .fill(Color(red: 0.04, green: 0.07, blue: 0.13).opacity(0.75))
+                .overlay(Circle().strokeBorder(tint, lineWidth: 2))
+                .frame(width: 52, height: 52)
+            if hasHeading {
+                Image(systemName: "arrowtriangle.up.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(tint)
+                    .offset(y: -35)
+            }
+            TopDownCar()
+        }
+    }
+
+    private var badgeView: some View {
+        Text(badge)
+            .font(.system(size: 11, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(.black.opacity(0.88), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 1))
+    }
+}
+
+/// Lille bil set oppefra med fronten opad.
+private struct TopDownCar: View {
+    private let glass = Color(red: 0.12, green: 0.16, blue: 0.23)
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(Color(white: 0.94))
+                .frame(width: 25, height: 3)
+                .offset(y: -6)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(white: 0.95))
+                .frame(width: 19, height: 38)
+            UnevenRoundedRectangle(topLeadingRadius: 5, bottomLeadingRadius: 2, bottomTrailingRadius: 2, topTrailingRadius: 5)
+                .fill(glass)
+                .frame(width: 14, height: 7)
+                .offset(y: -6)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(glass.opacity(0.85))
+                .frame(width: 12.5, height: 9)
+                .offset(y: 3.5)
+            RoundedRectangle(cornerRadius: 2)
+                .fill(glass)
+                .frame(width: 13, height: 4)
+                .offset(y: 11.5)
+            lights(Color(red: 0.49, green: 0.83, blue: 0.99)).offset(y: -17)
+            lights(EVColors.danger).offset(y: 17.5)
+        }
+    }
+
+    private func lights(_ color: Color) -> some View {
+        HStack(spacing: 6) {
+            Capsule().fill(color).frame(width: 4.5, height: 2)
+            Capsule().fill(color).frame(width: 4.5, height: 2)
+        }
+    }
+}
+
+private struct PulsingHalo: View {
+    let color: Color
+    let size: CGFloat
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = false
+
+    var body: some View {
+        Circle()
+            .fill(color.opacity(0.5))
+            .frame(width: size, height: size)
+            .scaleEffect(isExpanded ? 1.2 : 0.45)
+            .opacity(isExpanded ? 0 : 0.8)
+            .animation(.easeOut(duration: 1.9).repeatForever(autoreverses: false), value: isExpanded)
+            .onAppear { isExpanded = !reduceMotion }
+    }
+}
+
+// MARK: - Knapper og filtre
+
+private struct MapRoundButton: View {
+    let symbol: String
+    let label: String
+    var fill: Color? = nil
+    var ring: Color? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptic.tap()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(ring ?? .white)
+                .frame(width: 46, height: 46)
+                .background(fill ?? MapPalette.panel, in: Circle())
+                .overlay(Circle().strokeBorder(ring ?? .white.opacity(0.12), lineWidth: ring == nil ? 1 : 2.5))
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 3)
+        }
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 23))
+        .accessibilityLabel(label)
+    }
+}
+
+/// Egen visning, så kun knappen tegnes igen, når følg slås til eller fra.
+private struct FollowButton: View {
+    let model: LiveMapModel
+    let isDriving: Bool
+    let action: () -> Void
+
+    var body: some View {
+        MapRoundButton(
+            symbol: model.isFollowing ? "location.fill" : "location",
+            label: model.isFollowing ? "Slip bilen" : "Centrér og følg bilen",
+            ring: model.isFollowing ? (isDriving ? EVColors.emerald : EVColors.cyan) : nil,
+            action: action
         )
-        .scaleEffect(isSelected ? 1.18 : 1.0)
-        .shadow(radius: isSelected ? 6 : 3)
+    }
+}
+
+private struct MapFilterBar: View {
+    @Binding var searchText: String
+    @Binding var kind: EVStationKind
+    @Binding var fastOnly: Bool
+    let onSearch: () -> Void
+    let onClear: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            searchField
+            HStack(spacing: 8) {
+                kindPicker
+                fastButton
+            }
+        }
+        .foregroundStyle(.white)
     }
 
-    private var bottomControls: some View {
+    private var searchField: some View {
         HStack(spacing: 8) {
-            HStack {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Søg by, operatør eller lader…", text: $searchText)
-                    .submitLabel(.search)
-                    .onSubmit { Task { await runSearch() } }
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                        Task { await loadChargersAtVisibleRegion() }
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-
-            Button {
-                fastOnly.toggle()
-                Task { await loadChargersAtVisibleRegion() }
-            } label: {
-                Label("Lyn", systemImage: "bolt.fill")
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .foregroundStyle(fastOnly ? .white : .primary)
-                    .background(fastOnly ? AnyShapeStyle(EVColors.cyan) : AnyShapeStyle(.ultraThinMaterial), in: RoundedRectangle(cornerRadius: 14))
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                centerOnVehicle()
-                Task { await loadChargersAtVisibleRegion() }
-            } label: {
-                Group {
-                    if isLoadingChargers {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "location.fill")
-                    }
-                }
-                .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func stationCard(_ st: EVMapStation) -> some View {
-        let currency = store.state?.currency ?? "DKK"
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(st.name)
-                        .font(.headline)
-                    HStack(spacing: 6) {
-                        if let op = st.operatorName, !op.isEmpty {
-                            Text(op)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(st.kind == "supercharger" ? EVColors.danger : EVColors.cyan)
-                        }
-                        if let dist = st.distanceKm {
-                            Text("· \(EVFormat.oneDecimal(dist)) km")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer()
-                Button { selectedStation = nil } label: {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(MapPalette.subtle)
+            TextField("Søg by eller operatør", text: $searchText)
+                .submitLabel(.search)
+                .autocorrectionDisabled()
+                .onSubmit(onSearch)
+            if !searchText.isEmpty {
+                Button(action: onClear) {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MapPalette.subtle)
+                        .frame(width: 32, height: 32)
                 }
-            }
-
-            HStack(spacing: 12) {
-                if let kw = st.maxKw, kw > 0 {
-                    Label("Op til \(Int(kw.rounded())) kW", systemImage: "bolt.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(EVColors.cyan)
-                }
-                if let pr = st.price {
-                    Label(EVFormat.price(pr, currency: currency), systemImage: "tag.fill")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(EVColors.emerald)
-                }
-                if let cnt = st.connectors, cnt > 0 {
-                    Label("\(cnt) udtag", systemImage: "ev.plug.dc.ccs2")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack {
-                if !st.plugs.isEmpty {
-                    Text(st.plugs.joined(separator: " · "))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button {
-                    let item: MKMapItem
-                    #if compiler(>=6.2)
-                    if #available(iOS 26.0, *) {
-                        item = MKMapItem(location: CLLocation(latitude: st.lat, longitude: st.lon), address: nil)
-                    } else {
-                        let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: st.lat, longitude: st.lon))
-                        item = MKMapItem(placemark: placemark)
-                    }
-                    #else
-                    let placemark = MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: st.lat, longitude: st.lon))
-                    item = MKMapItem(placemark: placemark)
-                    #endif
-                    item.name = st.name
-                    item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
-                } label: {
-                    Label("Navigér", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
-                        .font(.caption.weight(.bold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .foregroundStyle(.white)
-                        .background(EVColors.emerald, in: Capsule())
-                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Ryd søgning")
             }
         }
-        .padding(14)
-        .evCard(cornerRadius: 18, accent: EVColors.cyan)
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(MapPalette.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func centerOnVehicle() {
-        let center = vehicleCoord ?? CLLocationCoordinate2D(latitude: 56.15, longitude: 10.20)
-        visibleCenter = center
-        visibleSpanLat = 0.16
-        camera = .region(MKCoordinateRegion(center: center, span: MKCoordinateSpan(latitudeDelta: 0.16, longitudeDelta: 0.16)))
-    }
-
-    private func currentRadiusKm() -> Int {
-        let est = Int((visibleSpanLat * 111.0 * 0.75).rounded())
-        return min(150, max(15, est))
-    }
-
-    private func loadChargersAtVisibleRegion() async {
-        isLoadingChargers = true
-        defer { isLoadingChargers = false }
-        let c = visibleCenter ?? vehicleCoord ?? CLLocationCoordinate2D(latitude: 56.15, longitude: 10.20)
-        let rad = currentRadiusKm()
-        if let res = await store.refreshMapChargers(lat: c.latitude, lon: c.longitude, radiusKm: rad, fastOnly: fastOnly, query: searchText) {
-            lastFetchedCenter = c
-            mapMovedNeedsFetch = false
-            if let rLat = res.centerLat, let rLon = res.centerLon, res.resolvedPlace != nil,
-               abs(rLat - c.latitude) > 0.01 || abs(rLon - c.longitude) > 0.01 {
-                let target = CLLocationCoordinate2D(latitude: rLat, longitude: rLon)
-                visibleCenter = target
-                lastFetchedCenter = target
-                camera = .region(MKCoordinateRegion(center: target, span: MKCoordinateSpan(latitudeDelta: 0.14, longitudeDelta: 0.14)))
+    private var kindPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(EVStationKind.allCases) { option in
+                kindButton(option)
             }
         }
+        .padding(4)
+        .background(MapPalette.panel, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private func runSearch() async {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            await loadChargersAtVisibleRegion()
-            return
+    private func kindButton(_ option: EVStationKind) -> some View {
+        let isSelected = kind == option
+        let selectedFill = option == .supercharger ? MapPalette.tesla : Color.white.opacity(0.2)
+        return Button {
+            Haptic.tap()
+            kind = option
+        } label: {
+            Text(option.title)
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+                .foregroundStyle(isSelected ? .white : MapPalette.subtle)
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .background(isSelected ? selectedFill : .clear, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
         }
-        await loadChargersAtVisibleRegion()
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var fastButton: some View {
+        Button {
+            Haptic.tap()
+            fastOnly.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "bolt.fill")
+                Text("≥100 kW").lineLimit(1)
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(fastOnly ? .white : MapPalette.subtle)
+            .padding(.horizontal, 11)
+            .frame(height: 44)
+            .background(
+                fastOnly ? MapPalette.fast : MapPalette.panel,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Kun lynladere på mindst 100 kW")
+        .accessibilityAddTraits(fastOnly ? .isSelected : [])
+    }
+}
+
+// MARK: - Kort i bunden
+
+private struct MapPanel: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(.white)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(MapPalette.panel, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(.white.opacity(0.1), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
+    }
+}
+
+private struct MapVehicleCard: View {
+    let vehicle: EVVehicle
+
+    private var isLive: Bool { TelemetryAge.isLive(vehicle) }
+    private var hasPosition: Bool { LiveMapModel.position(of: vehicle) != nil }
+
+    private var statusText: String {
+        guard hasPosition, let telemetry = vehicle.telemetry else { return "Ingen GPS-position endnu" }
+        if telemetry.isDriving {
+            return "Kører · \(Int((telemetry.speedKmh ?? 0).rounded())) km/t"
+        }
+        if let place = telemetry.locationName, !place.isEmpty { return place }
+        return telemetry.isHome == true ? "Hjemme" : "Parkeret"
+    }
+
+    private var updatedText: String? {
+        guard hasPosition, !isLive, let date = EVJSON.parseDate(vehicle.telemetry?.updatedAt) else { return nil }
+        return "Opdateret kl. \(EVFormat.time(date))"
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(vehicle.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                statusLine
+                if let updatedText {
+                    Text(updatedText)
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(MapPalette.subtle)
+                }
+            }
+            Spacer(minLength: 0)
+            batteryColumn
+        }
+        .modifier(MapPanel())
+    }
+
+    private var statusLine: some View {
+        HStack(spacing: 8) {
+            if isLive {
+                Circle()
+                    .fill(EVColors.emerald)
+                    .frame(width: 8, height: 8)
+                    .background(PulsingHalo(color: EVColors.emerald, size: 20))
+            }
+            Text(statusText)
+                .font(.subheadline)
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(Color(white: 0.84))
+        }
+    }
+
+    private var batteryColumn: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            HStack(spacing: 7) {
+                BatteryGlyph(soc: vehicle.displaySoc)
+                Text(vehicle.soc == nil ? "–" : "\(vehicle.displaySoc) %")
+                    .font(.headline)
+                    .monospacedDigit()
+            }
+            if let range = vehicle.rangeKm {
+                Text(EVFormat.km(range))
+                    .font(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(Color(white: 0.84))
+            }
+        }
+        .fixedSize()
+    }
+}
+
+private struct BatteryGlyph: View {
+    let soc: Int
+
+    private var fraction: CGFloat { CGFloat(min(100, max(0, soc))) / 100 }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(.white.opacity(0.4), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 2.5)
+                .fill(soc <= 20 ? EVColors.danger : EVColors.emerald)
+                .frame(width: 24 * fraction)
+                .padding(2)
+        }
+        .frame(width: 28, height: 14)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct MapStationCard: View {
+    let station: EVMapStation
+    let currency: String
+    let onClose: () -> Void
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let name = station.operatorName, !name.isEmpty { parts.append(name) }
+        if let km = station.distanceKm { parts.append("\(EVFormat.oneDecimal(km)) km") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var priceText: String {
+        if let price = station.price { return EVFormat.price(price, currency: currency) }
+        return station.isSupercharger ? "Se Tesla-appen" : "Ukendt"
+    }
+
+    private var powerText: String {
+        guard let kw = station.maxKw, kw > 0 else { return "Ukendt" }
+        return "\(Int(kw.rounded())) kW"
+    }
+
+    /// Superchargernes antal udtag er ikke kendt i datakilden, så der vises ikke et gæt.
+    private var outletText: String {
+        guard !station.isSupercharger, let count = station.connectors, count > 0 else { return "Ukendt" }
+        return "\(count) udtag"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            header
+            HStack(alignment: .top, spacing: 10) {
+                fact("Pris nu", priceText)
+                fact("Effekt", powerText)
+                fact("Udtag", outletText)
+            }
+            if !station.plugs.isEmpty {
+                Text(station.plugs.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(MapPalette.subtle)
+            }
+            navigateButton
+        }
+        .modifier(MapPanel())
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "bolt.fill")
+                .font(.system(size: 17, weight: .bold))
+                .frame(width: 40, height: 40)
+                .background(MapPalette.pin(station), in: Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(station.name)
+                    .font(.headline)
+                    .lineLimit(2)
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(MapPalette.subtle)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(MapPalette.subtle)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Luk")
+        }
+    }
+
+    private func fact(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(MapPalette.subtle)
+            Text(value)
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var navigateButton: some View {
+        Button {
+            Haptic.tap()
+            openInMaps()
+        } label: {
+            Label("Navigér", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                .font(.headline)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background(MapPalette.fast, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(EVPressButtonStyle(cornerRadius: 16))
+    }
+
+    private func openInMaps() {
+        let coordinate = CLLocationCoordinate2D(latitude: station.lat, longitude: station.lon)
+        let item: MKMapItem
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            item = MKMapItem(location: CLLocation(latitude: station.lat, longitude: station.lon), address: nil)
+        } else {
+            item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        }
+        #else
+        item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        #endif
+        item.name = station.name
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
     }
 }

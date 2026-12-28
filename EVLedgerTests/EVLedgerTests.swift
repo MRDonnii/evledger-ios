@@ -122,6 +122,45 @@ final class EVLedgerTests: XCTestCase {
         }
     }
 
+    // MARK: - Live kort
+
+    func testTelemetryDecodesHeadingAndDriving() throws {
+        func decode(_ json: String) throws -> EVTelemetry {
+            try JSONDecoder().decode(EVTelemetry.self, from: Data(json.utf8))
+        }
+        let driving = try decode(#"{"shift_state":"D","speed_kmh":62,"heading":271.5}"#)
+        XCTAssertEqual(try XCTUnwrap(driving.heading), 271.5, accuracy: 0.001)
+        XCTAssertTrue(driving.isDriving)
+
+        XCTAssertEqual(try decode(#"{"heading":"90"}"#).heading, 90)
+        XCTAssertNil(try decode(#"{"shift_state":"P","speed_kmh":0}"#).heading)
+        XCTAssertFalse(try decode(#"{"shift_state":"P","speed_kmh":0}"#).isDriving)
+        XCTAssertTrue(try decode(#"{"speed_kmh":12}"#).isDriving)
+    }
+
+    func testStationFilters() throws {
+        let json = #"""
+        [{"id":"a","kind":"supercharger","name":"SC","operator":"Tesla","lat":55,"lon":10,"max_kw":250},
+         {"id":"b","kind":"afir","name":"Lyn","operator":"Test","lat":55,"lon":10,"max_kw":150},
+         {"id":"c","kind":"afir","name":"By","operator":"Test","lat":55,"lon":10,"max_kw":22}]
+        """#
+        let list = try JSONDecoder().decode([EVMapStation].self, from: Data(json.utf8))
+        func ids(_ kind: EVStationKind, _ fast: Bool) -> [String] {
+            list.filter { $0.matches(kind: kind, fastOnly: fast) }.map(\.id)
+        }
+        XCTAssertEqual(ids(.all, false), ["a", "b", "c"])
+        XCTAssertEqual(ids(.supercharger, false), ["a"])
+        XCTAssertEqual(ids(.other, false), ["b", "c"])
+        XCTAssertEqual(ids(.all, true), ["a", "b"])
+        XCTAssertEqual(ids(.other, true), ["b"])
+    }
+
+    func testHeadingTurnsTheShortWay() {
+        XCTAssertEqual(LiveMapModel.turned(from: 359, to: 1), 361, accuracy: 0.001)
+        XCTAssertEqual(LiveMapModel.turned(from: 1, to: 359), -1, accuracy: 0.001)
+        XCTAssertEqual(LiveMapModel.turned(from: 721, to: 90), 810, accuracy: 0.001)
+    }
+
     func testHourlyPriceAggregation() {
         let base = Date(timeIntervalSince1970: 1_766_707_200) // eksakt hel time
         let slots = (0..<8).map { i -> EVPriceSlot in

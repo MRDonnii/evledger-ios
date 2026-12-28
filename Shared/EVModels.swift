@@ -424,6 +424,8 @@ struct EVTelemetry: Codable, Sendable, Equatable {
     let speedKmh: Double?
     let latitude: Double?
     let longitude: Double?
+    /// Kørselsretning i grader (0 = nord, 90 = øst)
+    let heading: Double?
     let chargeLimitSoc: Double?
     let chargePortOpen: Bool?
     let chargingState: String?
@@ -435,7 +437,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
     let details: EVTelemetryDetails?
 
     enum CodingKeys: String, CodingKey {
-        case awake, locked, details
+        case awake, locked, details, heading
         case climateOn = "climate_on"
         case sentryMode = "sentry_mode"
         case defrostOn = "defrost_on"
@@ -471,6 +473,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
         speedKmh = c.decodeLossyDouble(forKey: .speedKmh)
         latitude = c.decodeLossyDouble(forKey: .latitude)
         longitude = c.decodeLossyDouble(forKey: .longitude)
+        heading = c.decodeLossyDouble(forKey: .heading)
         chargeLimitSoc = c.decodeLossyDouble(forKey: .chargeLimitSoc)
         chargePortOpen = c.decodeLossyBool(forKey: .chargePortOpen)
         chargingState = try? c.decodeIfPresent(String.self, forKey: .chargingState)
@@ -484,7 +487,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
 
     var isDriving: Bool {
         let s = (shiftState ?? "").uppercased()
-        return s == "D" || s == "R" || s == "N"
+        return s == "D" || s == "R" || s == "N" || (speedKmh ?? 0) >= 2
     }
 }
 
@@ -1548,6 +1551,36 @@ struct EVMapStation: Codable, Sendable, Identifiable {
         try c.encode(plugs, forKey: .plugs)
         try c.encodeIfPresent(price, forKey: .price)
         try c.encodeIfPresent(distanceKm, forKey: .distanceKm)
+    }
+}
+
+/// Hvilke ladestandere kortet viser. Råværdierne er serverens `kind`-parameter.
+enum EVStationKind: String, CaseIterable, Identifiable, Sendable {
+    case all, supercharger, other
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: "Alle"
+        case .supercharger: "Supercharger"
+        case .other: "Andre"
+        }
+    }
+}
+
+extension EVMapStation {
+    static let fastKw = 100.0
+
+    var isSupercharger: Bool {
+        kind == "supercharger" || (operatorName ?? "").lowercased().hasPrefix("tesla")
+    }
+
+    var isFastCharger: Bool { (maxKw ?? 0) >= Self.fastKw }
+
+    func matches(kind: EVStationKind, fastOnly: Bool) -> Bool {
+        if kind != .all && isSupercharger != (kind == .supercharger) { return false }
+        return !fastOnly || isFastCharger
     }
 }
 

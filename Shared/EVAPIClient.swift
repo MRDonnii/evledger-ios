@@ -216,7 +216,7 @@ final class EVAPIClient: Sendable {
         return res.checks
     }
 
-    func fetchMapChargersResponse(lat: Double, lon: Double, radiusKm: Int = 25, fastOnly: Bool = false, query: String = "") async throws -> EVMapChargersResponse {
+    func fetchMapChargersResponse(lat: Double, lon: Double, radiusKm: Int = 25, kind: EVStationKind = .all, fastOnly: Bool = false, query: String = "") async throws -> EVMapChargersResponse {
         guard var comps = URLComponents(string: baseURL + "/api/map/chargers") else {
             throw EVAPIError.invalidURL(baseURL + "/api/map/chargers")
         }
@@ -224,18 +224,15 @@ final class EVAPIClient: Sendable {
             URLQueryItem(name: "lat", value: String(format: "%.5f", lat)),
             URLQueryItem(name: "lon", value: String(format: "%.5f", lon)),
             URLQueryItem(name: "radius_km", value: "\(radiusKm)"),
-            URLQueryItem(name: "fast_only", value: fastOnly ? "true" : "false"),
+            URLQueryItem(name: "kind", value: kind.rawValue),
+            URLQueryItem(name: "min_kw", value: fastOnly ? "\(Int(EVMapStation.fastKw))" : "0"),
             URLQueryItem(name: "q", value: query),
-            URLQueryItem(name: "limit", value: "160"),
+            URLQueryItem(name: "limit", value: "200"),
         ]
         guard let pathWithQuery = comps.url?.absoluteString.replacingOccurrences(of: baseURL, with: "") else {
             throw EVAPIError.invalidURL(baseURL + "/api/map/chargers")
         }
         return try await decode(EVMapChargersResponse.self, path: pathWithQuery, timeout: 15)
-    }
-
-    func fetchMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, fastOnly: Bool = false, query: String = "") async throws -> [EVMapStation] {
-        try await fetchMapChargersResponse(lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query).stations
     }
 
     func checkServerUpdate() async throws -> EVUpdateCheckResponse {

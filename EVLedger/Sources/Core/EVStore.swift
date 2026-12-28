@@ -42,6 +42,8 @@ final class EVStore {
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var activeClient: EVAPIClient?
+    @ObservationIgnored private var lastRefreshAt = Date.distantPast
+    @ObservationIgnored private var lastWidgetReloadAt = Date.distantPast
 
     init() {
         if let cached = EVWidgetStore.loadCached() {
@@ -176,6 +178,7 @@ final class EVStore {
             await connectAndRefresh(full: full)
             return
         }
+        lastRefreshAt = Date()
         do {
             async let stTask = client.fetchState()
             async let prTask = try? client.fetchPrices()
@@ -203,7 +206,11 @@ final class EVStore {
                 prices: self.prices
             )
             EVWidgetStore.save(snap)
-            WidgetCenter.shared.reloadAllTimelines()
+            // Under live kørsel kommer der nye data hvert 5. sekund; widgets behøver ikke følge det tempo
+            if !wantsLiveMap || Date().timeIntervalSince(lastWidgetReloadAt) >= 30 {
+                lastWidgetReloadAt = Date()
+                WidgetCenter.shared.reloadAllTimelines()
+            }
             syncChargeActivity(st)
 
             Task { await self.loadVehicleImages(for: st.sortedVehicles, using: client) }
@@ -229,23 +236,26 @@ final class EVStore {
     }
 
     @discardableResult
-    func refreshMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, fastOnly: Bool = false, query: String = "") async -> EVMapChargersResponse? {
+    func refreshMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, kind: EVStationKind = .all, fastOnly: Bool = false, query: String = "") async -> EVMapChargersResponse? {
         guard let client = activeClient else {
             await connectAndRefresh(full: false)
             guard let retryClient = activeClient else { return nil }
-            return try? await performMapFetch(client: retryClient, lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+            return try? await performMapFetch(client: retryClient, lat: lat, lon: lon, radiusKm: radiusKm, kind: kind, fastOnly: fastOnly, query: query)
         }
-        return try? await performMapFetch(client: client, lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+        return try? await performMapFetch(client: client, lat: lat, lon: lon, radiusKm: radiusKm, kind: kind, fastOnly: fastOnly, query: query)
     }
 
-    private func performMapFetch(client: EVAPIClient, lat: Double, lon: Double, radiusKm: Int, fastOnly: Bool, query: String) async throws -> EVMapChargersResponse {
+    private func performMapFetch(client: EVAPIClient, lat: Double, lon: Double, radiusKm: Int, kind: EVStationKind, fastOnly: Bool, query: String) async throws -> EVMapChargersResponse {
         do {
-            let res = try await client.fetchMapChargersResponse(lat: lat, lon: lon, radiusKm: radiusKm, fastOnly: fastOnly, query: query)
+            let res = try await client.fetchMapChargersResponse(lat: lat, lon: lon, radiusKm: radiusKm, kind: kind, fastOnly: fastOnly, query: query)
+            // Et nyere opslag har afløst dette, så svaret må ikke overskrive kortet
+            try Task.checkCancellation()
             self.mapStations = res.stations
             self.mapTotalInRadius = res.totalInRadius ?? res.stations.count
             self.mapError = nil
             return res
         } catch {
+            if Task.isCancelled { throw error }
             self.mapError = error.localizedDescription
             throw error
         }
@@ -270,13 +280,23 @@ final class EVStore {
         }
     }
 
+    /// Kortet er fremme, og den valgte bil kører lige nu.
+    private var wantsLiveMap: Bool {
+        selectedTab == .map && activeVehicle?.telemetry?.isDriving == true
+    }
+
+    /// Sikkerhedsnet under SSE-strømmen: hvert 5. sekund på kortet når bilen kører, ellers hvert 30.
+    /// Har strømmen lige leveret friske data, springes opslaget over.
     private func restartPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
-                guard !Task.isCancelled else { break }
-                await self?.refreshData(full: false)
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { break }
+                let interval: TimeInterval = self.wantsLiveMap ? 4.5 : 29.5
+                if Date().timeIntervalSince(self.lastRefreshAt) >= interval {
+                    await self.refreshData(full: false)
+                }
             }
         }
     }
