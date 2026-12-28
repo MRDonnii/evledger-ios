@@ -431,6 +431,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
     let timeToFullHours: Double?
     let isHome: Bool?
     let locationName: String?
+    let updatedAt: String?
     let details: EVTelemetryDetails?
 
     enum CodingKeys: String, CodingKey {
@@ -452,6 +453,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
         case timeToFullHours = "time_to_full_hours"
         case isHome = "is_home"
         case locationName = "location_name"
+        case updatedAt = "updated_at"
     }
 
     init(from decoder: Decoder) throws {
@@ -476,6 +478,7 @@ struct EVTelemetry: Codable, Sendable, Equatable {
         timeToFullHours = c.decodeLossyDouble(forKey: .timeToFullHours)
         isHome = c.decodeLossyBool(forKey: .isHome)
         locationName = try? c.decodeIfPresent(String.self, forKey: .locationName)
+        updatedAt = try? c.decodeIfPresent(String.self, forKey: .updatedAt)
         details = try? c.decodeIfPresent(EVTelemetryDetails.self, forKey: .details)
     }
 
