@@ -23,6 +23,7 @@ enum EVWidgetData {
                                   now: now, fetchedAt: snapshot.fetchedAt)
         story.design = design
         let slots = snapshot.prices?.hourlySlots(from: now, hours: 24) ?? []
+        let tel = v.telemetry
         return EVCarWidgetData(
             name: v.name,
             story: story,
@@ -34,7 +35,17 @@ enum EVWidgetData {
             // Under kørsel eller parkering er blokkene kun, hvad der ville ske, hvis bilen blev sat til nu
             blocks: story.isChargeEvent ? v.blocks : [],
             staleSince: staleSince(snapshot.fetchedAt, at: now),
-            overdue: story.startHasPassed(at: now.addingTimeInterval(-90))
+            overdue: story.startHasPassed(at: now.addingTimeInterval(-90)),
+            locked: tel?.locked,
+            sentryMode: tel?.sentryMode,
+            climateOn: tel?.climateOn,
+            defrostOn: tel?.defrostOn,
+            insideTempC: tel?.insideTempC,
+            outsideTempC: tel?.outsideTempC,
+            isHome: tel?.isHome,
+            locationName: tel?.locationName,
+            openLabels: tel?.details?.openLabels ?? [],
+            telemetryUpdatedAt: EVJSON.parseDate(tel?.updatedAt)
         )
     }
 

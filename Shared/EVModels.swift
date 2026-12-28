@@ -1046,7 +1046,7 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
     }
 
     var isEffectivelyPlugged: Bool {
-        plugged || charging || telemetry?.chargePortOpen == true || telemetry?.details?.chargePortOpen == true || telemetry?.details?.isLatchEngaged == true
+        plugged || charging || (telemetry?.details?.chargePortOpen == true && telemetry?.details?.isLatchEngaged == true)
     }
 
     func activity(charger: EVCharger?) -> EVVehicleActivity {
@@ -1057,7 +1057,8 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         if charging || (charger?.activeVehicleID == id && charger?.state == "charging") {
             return .charging(kw: liveKw)
         }
-        let pluggedIn = isEffectivelyPlugged || (charger?.activeVehicleID == id && charger?.isPlugged == true)
+        let homeChargerPlugged = (telemetry?.isHome != false) && (charger?.activeVehicleID == id && charger?.isPlugged == true)
+        let pluggedIn = isEffectivelyPlugged || homeChargerPlugged
         if pluggedIn {
             if let soc, soc >= Double(displayTargetSoc) - 0.5 || charger?.status == "target_reached" {
                 return .finished

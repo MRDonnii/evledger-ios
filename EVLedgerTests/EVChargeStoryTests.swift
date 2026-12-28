@@ -148,6 +148,34 @@ final class EVChargeStoryTests: XCTestCase {
         XCTAssertLessThan(try JSONEncoder().encode(s).count, 3500)
     }
 
+    func testUnpluggedTeslaWithEngagedLatchIsNotPluggedAndShowsNoPlan() throws {
+        let tel = #""telemetry":{"awake":true,"locked":true,"sentry_mode":true,"inside_temp_c":9.9,"is_home":false,"location_name":"Hovedgaden 12","details":{"charge_port_open":false,"charge_port_latch":"Engaged"}},"#
+        let st = try state([vehicle(soc: "95", plugged: false, charging: false, blocks: [block(3, 4)], extra: tel)], [charger()])
+        let v = try XCTUnwrap(st.vehicles["v1"])
+        XCTAssertFalse(v.isEffectivelyPlugged)
+
+        let snap = EVWidgetSnapshot(fetchedAt: now, sourceLabel: "Test", state: st, prices: nil)
+        let data = EVWidgetData.car(snap, vehicle: v, design: .garage, now: now)
+        XCTAssertFalse(data.story.isPlugged)
+        XCTAssertEqual(data.story.phase, .idle)
+        XCTAssertTrue(data.blocks.isEmpty)
+        XCTAssertEqual(data.locked, true)
+        XCTAssertEqual(data.sentryMode, true)
+        XCTAssertEqual(data.locationText, "Hovedgaden 12")
+        XCTAssertEqual(data.insideTempText, "10°C")
+        XCTAssertFalse((data.costText ?? "").hasPrefix("I alt "))
+    }
+
+    func testPluggedTeslaWithOpenPortAndEngagedLatchIsPlugged() throws {
+        let tel = #""telemetry":{"awake":true,"locked":true,"is_home":true,"details":{"charge_port_open":true,"charge_port_latch":"Engaged"}},"#
+        let st = try state([vehicle(soc: "64", plugged: false, charging: false, blocks: [block(3, 4)], extra: tel)], [charger()])
+        let v = try XCTUnwrap(st.vehicles["v1"])
+        XCTAssertTrue(v.isEffectivelyPlugged)
+        let s = try story(st)
+        XCTAssertTrue(s.isPlugged)
+        XCTAssertEqual(s.phase, .planned)
+    }
+
     /// Starter en rigtig visning i simulatoren, så Dynamic Island kan ses. Kun når EV_LIVE er sat.
     @MainActor
     func testStartLiveActivity() async throws {

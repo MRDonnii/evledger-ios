@@ -74,7 +74,8 @@ extension EVChargeStory {
         let gaps = zip(blocks, blocks.dropFirst()).contains { $1.start.timeIntervalSince($0.end) > 60 }
 
         let isTesla = v.isTeslaVehicle
-        let pluggedNow = v.isEffectivelyPlugged || (own?.isPlugged == true)
+        let homeChargerPlugged = (v.telemetry?.isHome != false) && (own?.isPlugged == true)
+        let pluggedNow = v.isEffectivelyPlugged || homeChargerPlugged
         self.init(phase: .idle, soc: v.soc.map { Int($0.rounded()) }, target: v.displayTargetSoc, currency: currency, updatedAt: asOf,
                   design: EVSharedSettings.widgetDesign, isTesla: isTesla, isPlugged: pluggedNow)
 

@@ -45,7 +45,7 @@ struct OverviewScreen: View {
                             let charger = store.activeCharger
                             let activity = vehicle.activity(charger: charger)
                             let guestOnChg = store.state?.guest?.active == true && store.state?.guest?.chargerID == charger?.id
-                            let isPluggedNow = vehicle.isEffectivelyPlugged || (!guestOnChg && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+                            let isPluggedNow = vehicle.isEffectivelyPlugged || (!guestOnChg && vehicle.telemetry?.isHome != false && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
 
                             // Top: Ægte mørkt Tesla-app showroom med live ladestander når bilen er sat til
                             teslaShowroomTop(vehicle: vehicle, charger: charger, activity: activity)
@@ -163,7 +163,7 @@ struct OverviewScreen: View {
 
     private func teslaShowroomTop(vehicle: EVVehicle, charger: EVCharger?, activity: EVVehicleActivity) -> some View {
         let guestOnCharger = store.state?.guest?.active == true && store.state?.guest?.chargerID == charger?.id
-        let isPlugged = vehicle.isEffectivelyPlugged || (!guestOnCharger && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+        let isPlugged = vehicle.isEffectivelyPlugged || (!guestOnCharger && vehicle.telemetry?.isHome != false && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
         let liveKw = guestOnCharger
             ? (vehicle.telemetry?.chargerPowerKw ?? 0)
             : max(vehicle.telemetry?.chargerPowerKw ?? 0, (charger?.powerW ?? 0) / 1000.0)
@@ -1051,7 +1051,7 @@ struct OverviewScreen: View {
         ].compactMap { $0 }
 
         let currentMode = EVChargeMode(rawValue: vehicle.chargeMode) ?? .smart
-        let isPlugged = vehicle.isEffectivelyPlugged || (charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+        let isPlugged = vehicle.isEffectivelyPlugged || (vehicle.telemetry?.isHome != false && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
         let chargeSub = isPlugged
             ? "Tilsluttet · \(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
             : "\(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
@@ -1291,7 +1291,7 @@ struct OverviewScreen: View {
     // MARK: - Kontekstbevidst EV Ledger Smart Ladestyring
 
     private func chargingControlSection(vehicle: EVVehicle, charger: EVCharger?) -> some View {
-        let isPlugged = vehicle.isEffectivelyPlugged || (charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
+        let isPlugged = vehicle.isEffectivelyPlugged || (vehicle.telemetry?.isHome != false && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
         let currentMode = EVChargeMode(rawValue: vehicle.chargeMode) ?? .smart
 
         return VStack(alignment: .leading, spacing: 14) {
@@ -2628,7 +2628,7 @@ struct MoreControlsSheet: View {
     var body: some View {
         let locked = vehicle.telemetry?.locked ?? true
         let det = vehicle.telemetry?.details
-        let isPlugged = vehicle.isEffectivelyPlugged || (store.activeCharger?.activeVehicleID == vehicle.id && store.activeCharger?.isPlugged == true)
+        let isPlugged = vehicle.isEffectivelyPlugged || (vehicle.telemetry?.isHome != false && store.activeCharger?.activeVehicleID == vehicle.id && store.activeCharger?.isPlugged == true)
         let trunkOpen = det?.trunkOpen == true
         let windowsOpen = det?.windowFL == true || det?.windowFR == true || det?.windowRL == true || det?.windowRR == true
         let portOpen = vehicle.telemetry?.chargePortOpen == true || det?.chargePortOpen == true || isPlugged
