@@ -824,7 +824,14 @@ struct OverviewScreen: View {
         }()
 
         let addedKwhVal = vehicle.telemetry?.details?.chargeEnergyAdded ?? vehicle.chargeReport?.kwh ?? 0
-        let unlockArmed = armedKey == "inline_unlock_port"
+        let isAway = vehicle.telemetry?.isHome == false || vehicle.status?.code == "away_charging"
+        let carCharging = vehicle.charging || (vehicle.telemetry?.chargerPowerKw ?? 0) > 0.35
+        let portCommand = EVChargeRules.portRowCommand(away: isAway, carCharging: carCharging, anyCharging: isCharging)
+        let stopsAway = portCommand == "charge_stop"
+        // Hver sin nøgle, så en bekræftelse ikke kan skifte handling mellem de to tryk
+        let portKey = stopsAway ? "inline_stop_away" : "inline_unlock_port"
+        let portTitle = stopsAway ? "Stop opladning" : "Lås ladeport op"
+        let unlockArmed = armedKey == portKey
         let prepArmed = armedKey == "inline_precondition"
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -923,28 +930,29 @@ struct OverviewScreen: View {
             }
             .padding(16)
 
-            Divider().overlay(Color.white.opacity(0.08))
+            // Lås ladeport op, eller Stop opladning ude (med 2-trins 5s bekræftelse)
+            if let portCommand {
+                Divider().overlay(Color.white.opacity(0.08))
 
-            // Lås ladeport op / Stop opladning (med 2-trins 5s bekræftelse)
-            Button {
-                let title = isCharging ? "Stop opladning" : "Lås ladeport op"
-                armOrRun(key: "inline_unlock_port", label: title) {
-                    Task {
-                        await store.sendVehicleCommand(
-                            isCharging ? "charge_stop" : "open_charge_port",
-                            for: vehicle,
-                            successLabel: isCharging ? "Opladning stoppet" : "Ladeport låst op"
-                        )
+                Button {
+                    armOrRun(key: portKey, label: portTitle) {
+                        Task {
+                            await store.sendVehicleCommand(
+                                portCommand,
+                                for: vehicle,
+                                successLabel: stopsAway ? "Opladning stoppet" : "Ladeport låst op"
+                            )
+                        }
                     }
+                } label: {
+                    Text(unlockArmed ? "Bekræft (\(armedSeconds)s)" : portTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(unlockArmed ? EVColors.amber : Color(white: 0.65))
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Text(unlockArmed ? "Bekræft (\(armedSeconds)s)" : (isCharging ? "Stop opladning" : "Lås ladeport op"))
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(unlockArmed ? EVColors.amber : Color(white: 0.65))
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Divider().overlay(Color.white.opacity(0.08))
 
@@ -1312,7 +1320,7 @@ struct OverviewScreen: View {
                     Spacer()
                 }
 
-                modeGrid(vehicle: vehicle, currentMode: currentMode, isPlugged: false)
+                modeGrid(vehicle: vehicle, isPlugged: false)
             } else {
                 HStack {
                     Text("Smart Ladestyring")
@@ -1331,7 +1339,7 @@ struct OverviewScreen: View {
                     }
                 }
 
-                modeGrid(vehicle: vehicle, currentMode: currentMode, isPlugged: true)
+                modeGrid(vehicle: vehicle, isPlugged: true)
 
                 if !vehicle.blocks.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1386,10 +1394,12 @@ struct OverviewScreen: View {
     }
 
     /// De samme tre knapper som i web-appen og Home Assistant. Planen rettes ét sted: Ladeplan.
-    private func modeGrid(vehicle: EVVehicle, currentMode: EVChargeMode, isPlugged: Bool) -> some View {
+    private func modeGrid(vehicle: EVVehicle, isPlugged: Bool) -> some View {
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        let followsPlan = [.smart, .schedule, .solar].contains(currentMode)
-        let stopped = currentMode == .pause || currentMode == .off
+        let lit = EVChargeRules.litButton(status: vehicle.status, chargeMode: vehicle.chargeMode)
+        let followsPlan = lit == .smart
+        let chargingNow = lit == .now
+        let stopped = lit == .stop
         return VStack(alignment: .leading, spacing: 10) {
             if let text = vehicle.honestStatus, !text.isEmpty {
                 Text(text)
@@ -1411,9 +1421,9 @@ struct OverviewScreen: View {
                 if isPlugged {
                     modeTile(
                         title: "Lad nu",
-                        subtitle: currentMode == .now ? "Gælder nu" : "Med det samme",
+                        subtitle: chargingNow ? "Gælder nu" : "Med det samme",
                         symbol: "flame.fill",
-                        active: currentMode == .now,
+                        active: chargingNow,
                         tint: EVColors.amber
                     ) {
                         Task { await store.setChargeMode(.now, for: vehicle) }
@@ -1939,6 +1949,7 @@ struct PlanEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var targetSoc: Double
+    @State private var openedTargetSoc: Double
     @State private var readyDate: Date
     @State private var weekPlanEnabled: Bool
 
@@ -1946,6 +1957,7 @@ struct PlanEditorSheet: View {
         self.store = store
         self.vehicle = vehicle
         _targetSoc = State(initialValue: vehicle.targetSoc)
+        _openedTargetSoc = State(initialValue: vehicle.targetSoc)
         _weekPlanEnabled = State(initialValue: vehicle.weekPlanEnabled)
 
         let parts = vehicle.readyBy.split(separator: ":").compactMap { Int($0) }
@@ -1985,7 +1997,7 @@ struct PlanEditorSheet: View {
                         Task {
                             await store.updateVehiclePlan(
                                 vehicle,
-                                targetSoc: Int(targetSoc.rounded()),
+                                targetSoc: EVChargeRules.changedTarget(chosen: targetSoc, opened: openedTargetSoc),
                                 readyBy: readyStr,
                                 weekPlanEnabled: weekPlanEnabled
                             )
@@ -2021,7 +2033,7 @@ struct OneTimeTripSheet: View {
                     DatePicker("Afgangstidspunkt", selection: $departure, in: Date()...)
                     VStack(alignment: .leading) {
                         HStack {
-                            Text("Ønsket batteri")
+                            Text("Mål")
                             Spacer()
                             Text("\(Int(targetSoc.rounded())) %")
                                 .font(.headline)
@@ -2035,7 +2047,7 @@ struct OneTimeTripSheet: View {
                     Section {
                         Button("Annullér aktiv engangstur", role: .destructive) {
                             Task {
-                                await store.updateVehiclePlan(vehicle, targetSoc: Int(vehicle.targetSoc), readyBy: vehicle.readyBy, clearOneTime: true)
+                                await store.updateVehiclePlan(vehicle, readyBy: vehicle.readyBy, clearOneTime: true)
                                 dismiss()
                             }
                         }
@@ -2052,7 +2064,6 @@ struct OneTimeTripSheet: View {
                         Task {
                             await store.updateVehiclePlan(
                                 vehicle,
-                                targetSoc: Int(vehicle.targetSoc),
                                 readyBy: vehicle.readyBy,
                                 oneTimeDeadline: iso,
                                 oneTimeTargetSoc: Int(targetSoc.rounded())

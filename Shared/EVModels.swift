@@ -689,6 +689,7 @@ struct EVCommuteAdvice: Codable, Sendable, Equatable {
 
 enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case smart = "smart"
+    case priceCap = "price_cap"
     case schedule = "schedule"
     case now = "now"
     case solar = "solar"
@@ -700,6 +701,7 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var title: String {
         switch self {
         case .smart: "Smart"
+        case .priceCap: "Smart"
         case .schedule: "Ugeplan"
         case .now: "Lad nu"
         case .solar: "Smart"
@@ -711,6 +713,7 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var shortTitle: String {
         switch self {
         case .smart: "Smart"
+        case .priceCap: "Smart"
         case .schedule: "Ugeplan"
         case .now: "Lad nu"
         case .solar: "Smart"
@@ -722,6 +725,7 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var subtitle: String {
         switch self {
         case .smart: "Følger planen"
+        case .priceCap: "Følger planen"
         case .schedule: "Ugeplan"
         case .now: "Starter med det samme"
         case .solar: "Følger planen"
@@ -733,6 +737,7 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     var symbol: String {
         switch self {
         case .smart: "bolt.fill"
+        case .priceCap: "bolt.fill"
         case .schedule: "calendar"
         case .now: "flame.fill"
         case .solar: "bolt.fill"
@@ -912,6 +917,8 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
     let capacityKwh: Double
     let chemistry: String
     let chargeMode: String
+    let defaultChargeMode: String?
+    let status: EVVehicleStatus?
     let targetSoc: Double
     let effectiveTargetSoc: Double?
     let sessionTargetSoc: Double?
@@ -956,6 +963,8 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         case modelName = "model_name"
         case capacityKwh = "capacity_kwh"
         case chargeMode = "charge_mode"
+        case defaultChargeMode = "default_charge_mode"
+        case status
         case targetSoc = "target_soc"
         case effectiveTargetSoc = "effective_target_soc"
         case sessionTargetSoc = "session_target_soc"
@@ -998,6 +1007,8 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         capacityKwh = c.decodeLossyDouble(forKey: .capacityKwh) ?? 60
         chemistry = (try? c.decodeIfPresent(String.self, forKey: .chemistry)) ?? "nmc"
         chargeMode = (try? c.decodeIfPresent(String.self, forKey: .chargeMode)) ?? "smart"
+        defaultChargeMode = try? c.decodeIfPresent(String.self, forKey: .defaultChargeMode)
+        status = try? c.decodeIfPresent(EVVehicleStatus.self, forKey: .status)
         targetSoc = c.decodeLossyDouble(forKey: .targetSoc) ?? 80
         effectiveTargetSoc = c.decodeLossyDouble(forKey: .effectiveTargetSoc)
         sessionTargetSoc = c.decodeLossyDouble(forKey: .sessionTargetSoc)

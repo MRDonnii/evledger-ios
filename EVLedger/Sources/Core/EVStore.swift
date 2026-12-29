@@ -363,8 +363,11 @@ final class EVStore {
         guard let client = activeClient else { return }
         isBusyCommand = true
         defer { isBusyCommand = false }
+        let value = mode == .smart
+            ? EVChargeRules.smartValue(currentMode: vehicle.chargeMode, defaultMode: vehicle.defaultChargeMode)
+            : mode.rawValue
         do {
-            try await client.patchVehicle(vehicle.id, fields: ["charge_mode": mode.rawValue])
+            try await client.patchVehicle(vehicle.id, fields: ["charge_mode": value])
             await refreshData(full: false)
             showToast("\(vehicle.name): \(mode.title)")
         } catch {
@@ -374,7 +377,7 @@ final class EVStore {
 
     func updateVehiclePlan(
         _ vehicle: EVVehicle,
-        targetSoc: Int,
+        targetSoc: Int? = nil,
         readyBy: String,
         weekPlanEnabled: Bool? = nil,
         oneTimeDeadline: String? = nil,
@@ -386,9 +389,9 @@ final class EVStore {
         isBusyCommand = true
         defer { isBusyCommand = false }
         var fields: [String: Any] = [
-            "target_soc": targetSoc,
             "ready_by": readyBy,
         ]
+        if let targetSoc { fields["target_soc"] = targetSoc }
         if let weekPlanEnabled { fields["week_plan_enabled"] = weekPlanEnabled }
         if clearOneTime {
             fields["one_time_deadline"] = NSNull()

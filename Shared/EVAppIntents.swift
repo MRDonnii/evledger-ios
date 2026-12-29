@@ -43,11 +43,13 @@ struct EVVehicleQuery: EntityQuery {
 enum EVIntentError: Error, CustomLocalizedStringResourceConvertible {
     case noServer
     case noVehicle
+    case unknownMode
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .noServer: "Kan ikke nå din EV Ledger-server. Åbn appen, og tjek forbindelsen."
         case .noVehicle: "Ingen bil fundet. Åbn EV Ledger, og tjek at der er en bil."
+        case .unknownMode: "Den tilstand kender EV Ledger ikke. Skriv Smart, Lad nu eller Stop."
         }
     }
 }
@@ -92,11 +94,21 @@ struct SetChargeModeIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult {
+        guard var value = EVChargeRules.shortcutMode(mode, currentMode: nil, defaultMode: nil) else {
+            throw EVIntentError.unknownMode
+        }
         guard let resolved = await EVWidgetStore.resolveClient(timeout: 5) else {
             throw EVIntentError.noServer
         }
         let targetID = try await resolveVehicleID(vehicleID)
-        try await resolved.client.patchVehicle(targetID, fields: ["charge_mode": mode])
+        if value == EVChargeMode.smart.rawValue {
+            // Smart må ikke slette bilens prisgrænse, så bilens valg hentes først
+            let snap = await EVWidgetStore.fetchFresh(timeout: 6)
+            if let car = snap?.state.vehicles[targetID] {
+                value = EVChargeRules.smartValue(currentMode: car.chargeMode, defaultMode: car.defaultChargeMode)
+            }
+        }
+        try await resolved.client.patchVehicle(targetID, fields: ["charge_mode": value])
         _ = await EVWidgetStore.fetchFresh(timeout: 6)
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
