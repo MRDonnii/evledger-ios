@@ -365,7 +365,8 @@ struct OverviewScreen: View {
                                 defrostOn: effDefrost,
                                 isCooling: isCooling,
                                 isCharging: isCharging,
-                                sentryOn: vehicle.telemetry?.sentryMode == true
+                                sentryOn: vehicle.telemetry?.sentryMode == true,
+                                shift: isPlugged || heroAsset == "tesla_hero_trunk" ? 0 : 0.11
                             )
                             .allowsHitTesting(false)
                         }
@@ -457,7 +458,8 @@ struct OverviewScreen: View {
         let trunk = optTrunkOpen ?? (det?.trunkOpen == true)
         let openGroups = (anyDoor ? 1 : 0) + (frunk ? 1 : 0) + (trunk ? 1 : 0)
 
-        if openGroups >= 2 {
+        // Billedet med alt åbent har en ladestander, så det bruges kun, når kablet sidder i
+        if openGroups >= 2 && isPlugged {
             return "tesla_hero_all_open"
         }
         if trunk {
@@ -1743,6 +1745,8 @@ private struct TeslaLiveClimateOverlay: View {
     let isCooling: Bool
     let isCharging: Bool
     let sentryOn: Bool
+    /// Uden ladestander står bilen midt i billedet, så virkningerne flytter med (andel af bredden).
+    let shift: CGFloat
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
@@ -1750,6 +1754,7 @@ private struct TeslaLiveClimateOverlay: View {
             Canvas { ctx, size in
                 let w = size.width
                 let h = size.height
+                ctx.translateBy(x: w * shift, y: 0)
 
                 // 1. Afrimning: varm orange glød på forrude og bagrude (ligesom Teslas opvarmede ruder)
                 if defrostOn {

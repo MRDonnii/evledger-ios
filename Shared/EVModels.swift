@@ -391,9 +391,6 @@ struct EVTelemetryDetails: Codable, Sendable, Equatable {
         swUpdateInstallPct = c.decodeLossyInt(forKey: .swUpdateInstallPct)
     }
 
-    var isLatchEngaged: Bool {
-        (chargePortLatch ?? "").lowercased() == "engaged"
-    }
 
     var openLabels: [String] {
         var out: [String] = []
@@ -1067,9 +1064,8 @@ struct EVVehicle: Codable, Sendable, Identifiable, Equatable {
         return hay.contains("tesla") || hay.contains("model_3") || hay.contains("model 3") || hay.contains("model_y") || hay.contains("model y") || hay.contains("model_s") || hay.contains("model s") || hay.contains("model_x") || hay.contains("model x")
     }
 
-    var isEffectivelyPlugged: Bool {
-        plugged || charging || (telemetry?.details?.chargePortOpen == true && telemetry?.details?.isLatchEngaged == true)
-    }
+    /// Serveren har allerede sammenholdt bil og ladeboks. En sovende bils egen melding om kablet er gammel og bruges ikke.
+    var isEffectivelyPlugged: Bool { plugged || charging }
 
     func activity(charger: EVCharger?) -> EVVehicleActivity {
         if telemetry?.isDriving == true {
@@ -1412,9 +1408,11 @@ struct EVTrip: Codable, Sendable, Identifiable {
     let startLon: Double?
     let endLat: Double?
     let endLon: Double?
+    /// Kørt vej som [bredde, længde]. Tom på ture fra før, vejen blev gemt.
+    let route: [[Double]]
 
     enum CodingKeys: String, CodingKey {
-        case id, business, purpose
+        case id, business, purpose, route
         case vehicleID = "vehicle_id"
         case vehicleName = "vehicle_name"
         case startedAt = "started_at"
@@ -1446,6 +1444,7 @@ struct EVTrip: Codable, Sendable, Identifiable {
         startLon = c.decodeLossyDouble(forKey: .startLon)
         endLat = c.decodeLossyDouble(forKey: .endLat)
         endLon = c.decodeLossyDouble(forKey: .endLon)
+        route = ((try? c.decodeIfPresent([[Double]].self, forKey: .route)) ?? []).filter { $0.count >= 2 }
     }
 
     var startDate: Date? { EVJSON.parseDate(startedAt) }

@@ -22,6 +22,9 @@ final class EVStore {
     private(set) var mapStations: [EVMapStation] = []
     private(set) var mapTotalInRadius: Int = 0
     private(set) var mapError: String?
+    /// Ture til kortet. Nil, indtil de er hentet første gang.
+    private(set) var mapTrips: [EVTrip]?
+    private(set) var mapTripsFailed = false
     private(set) var updateCheck: EVUpdateCheckResponse?
 
     var selectedVehicleID: String? = EVSharedSettings.selectedVehicleID
@@ -235,6 +238,21 @@ final class EVStore {
         if let sum = await sumTask { self.historySummary = sum }
     }
 
+    func refreshMapTrips() async {
+        guard let client = activeClient else {
+            mapTripsFailed = true
+            return
+        }
+        do {
+            mapTrips = try await client.fetchMapTrips()
+            mapTripsFailed = false
+        } catch is CancellationError {
+            return
+        } catch {
+            mapTripsFailed = true
+        }
+    }
+
     @discardableResult
     func refreshMapChargers(lat: Double, lon: Double, radiusKm: Int = 25, kind: EVStationKind = .all, fastOnly: Bool = false, query: String = "") async -> EVMapChargersResponse? {
         guard let client = activeClient else {
@@ -394,8 +412,7 @@ final class EVStore {
         if let targetSoc { fields["target_soc"] = targetSoc }
         if let weekPlanEnabled { fields["week_plan_enabled"] = weekPlanEnabled }
         if clearOneTime {
-            fields["one_time_deadline"] = NSNull()
-            fields["one_time_target_soc"] = NSNull()
+            fields["clear_one_time"] = true
         } else if let oneTimeDeadline, let oneTimeTargetSoc {
             fields["one_time_deadline"] = oneTimeDeadline
             fields["one_time_target_soc"] = oneTimeTargetSoc

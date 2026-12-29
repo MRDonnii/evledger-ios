@@ -171,6 +171,16 @@ final class LiveMapModel {
         }
     }
 
+    /// Viser de valgte ture i den frie plads mellem fanerne og listen.
+    func show(trips points: [CLLocationCoordinate2D], aspect: Double) {
+        guard let region = EVTripFraming.region(for: points, aspect: aspect) else { return }
+        stopFollowing()
+        hasPlacedCamera = true
+        center = region.center
+        span = region.span
+        withAnimation(.easeInOut(duration: 0.5)) { camera = .region(region) }
+    }
+
     func viewportChanged(_ context: MapCameraUpdateContext) {
         center = context.region.center
         span = context.region.span

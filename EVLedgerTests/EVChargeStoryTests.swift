@@ -166,11 +166,17 @@ final class EVChargeStoryTests: XCTestCase {
         XCTAssertFalse((data.costText ?? "").hasPrefix("I alt "))
     }
 
-    func testPluggedTeslaWithOpenPortAndEngagedLatchIsPlugged() throws {
+    /// Kablet er taget ud, mens bilen sover: dens egen gamle melding siger stadig åben port og låst stik.
+    func testServerDecidesCableNotTheSleepingCar() throws {
+        let tel = #""telemetry":{"awake":false,"is_home":true,"details":{"charge_port_open":true,"charge_port_latch":"Engaged"}},"#
+        let st = try state([vehicle(soc: "100", plugged: false, charging: false, extra: tel)], [charger(state: "disconnected")])
+        XCTAssertFalse(try XCTUnwrap(st.vehicles["v1"]).isEffectivelyPlugged)
+        XCTAssertFalse(try story(st).isPlugged)
+    }
+
+    func testCableInHomeChargerIsPlugged() throws {
         let tel = #""telemetry":{"awake":true,"locked":true,"is_home":true,"details":{"charge_port_open":true,"charge_port_latch":"Engaged"}},"#
         let st = try state([vehicle(soc: "64", plugged: false, charging: false, blocks: [block(3, 4)], extra: tel)], [charger()])
-        let v = try XCTUnwrap(st.vehicles["v1"])
-        XCTAssertTrue(v.isEffectivelyPlugged)
         let s = try story(st)
         XCTAssertTrue(s.isPlugged)
         XCTAssertEqual(s.phase, .planned)

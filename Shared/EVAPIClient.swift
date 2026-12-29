@@ -207,6 +207,12 @@ final class EVAPIClient: Sendable {
         try await decode([EVTrip].self, path: "/api/trips?limit=\(limit)", timeout: 14)
     }
 
+    /// Ture med den kørte vej til kortet.
+    func fetchMapTrips(limit: Int = 300) async throws -> [EVTrip] {
+        struct Response: Decodable { let trips: [EVTrip]? }
+        return try await decode(Response.self, path: "/api/v2/map/trips?limit=\(limit)", timeout: 14).trips ?? []
+    }
+
     func fetchHistorySummary() async throws -> EVHistorySummary {
         try await decode(EVHistorySummary.self, path: "/api/history/summary", timeout: 12)
     }
