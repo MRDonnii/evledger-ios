@@ -52,7 +52,7 @@ final class EVMapTripsTests: XCTestCase {
             for p in points {
                 let y = (r.center.latitude + r.span.latitudeDelta / 2 - p.latitude) / r.span.latitudeDelta
                 let x = (p.longitude - (r.center.longitude - r.span.longitudeDelta / 2)) / r.span.longitudeDelta
-                XCTAssertTrue((0.13...0.53).contains(y), "y \(y) ved \(aspect)")
+                XCTAssertTrue((0.19...0.57).contains(y), "y \(y) ved \(aspect)")
                 XCTAssertTrue((0.1...0.9).contains(x), "x \(x) ved \(aspect)")
             }
         }

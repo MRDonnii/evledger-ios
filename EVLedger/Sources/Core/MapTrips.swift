@@ -91,8 +91,8 @@ enum EVTripFraming {
         )
     }
 
-    // Fanerne fylder foroven, og listen fylder knap halvdelen forneden
+    // Fanerne fylder foroven og listen forneden. Bilens mærke er højere end selve punktet, så der skal også være luft til det.
     private static let freeHeight = 0.36
     private static let freeWidth = 0.66
-    private static let lift = 0.17
+    private static let lift = 0.12
 }
