@@ -120,20 +120,6 @@ struct DevicesScreen: View {
 
                         if ch.driver.lowercased() == "zaptec" && ch.online {
                             HStack(spacing: 8) {
-                                Button("Genoptag") {
-                                    confirmCharger = ch
-                                    pendingZaptecAction = ("resume", "Genoptag ladning")
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption.weight(.semibold))
-
-                                Button("Stop") {
-                                    confirmCharger = ch
-                                    pendingZaptecAction = ("stop", "Stop ladning")
-                                }
-                                .buttonStyle(.bordered)
-                                .font(.caption.weight(.semibold))
-
                                 Spacer()
 
                                 Button("Genstart", role: .destructive) {

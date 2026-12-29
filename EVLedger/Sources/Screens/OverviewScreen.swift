@@ -16,7 +16,6 @@ struct OverviewScreen: View {
     @State private var showSecuritySheet = false
     @State private var showServiceSheet = false
     @State private var showGuestSheet = false
-    @State private var showUnpluggedControls = false
     @State private var showBatteryInKm = false
     @State private var inlineLimitDraft: Double?
     @State private var inlineAmpsDraft: Int?
@@ -1053,8 +1052,8 @@ struct OverviewScreen: View {
         let currentMode = EVChargeMode(rawValue: vehicle.chargeMode) ?? .smart
         let isPlugged = vehicle.isEffectivelyPlugged || (vehicle.telemetry?.isHome != false && charger?.activeVehicleID == vehicle.id && charger?.isPlugged == true)
         let chargeSub = isPlugged
-            ? "Tilsluttet · \(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
-            : "\(currentMode.shortTitle) · Loft \(vehicle.displayTargetSoc)%"
+            ? "Tilsluttet · \(currentMode.shortTitle) · Mål \(vehicle.displayTargetSoc)%"
+            : "\(currentMode.shortTitle) · Mål \(vehicle.displayTargetSoc)%"
 
         let scheduleSub = vehicle.oneTimeActive
             ? "Engangstur aktiv · Mål \(Int((vehicle.oneTimeTargetSoc ?? 100).rounded()))%"
@@ -1313,34 +1312,7 @@ struct OverviewScreen: View {
                     Spacer()
                 }
 
-                HStack(spacing: 10) {
-                    Button {
-                        showPlanSheet = true
-                    } label: {
-                        Label("Skema & Mål", systemImage: "calendar")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-
-                    Button {
-                        showOneTimeSheet = true
-                    } label: {
-                        Label("Engangstur", systemImage: "map")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: 40)
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                }
-
-                DisclosureGroup("Skift standard-tilstand (\(currentMode.shortTitle))", isExpanded: $showUnpluggedControls) {
-                    modeGrid(vehicle: vehicle, currentMode: currentMode, isPlugged: false)
-                        .padding(.top, 10)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(white: 0.6))
+                modeGrid(vehicle: vehicle, currentMode: currentMode, isPlugged: false)
             } else {
                 HStack {
                     Text("Smart Ladestyring")
@@ -1413,68 +1385,69 @@ struct OverviewScreen: View {
         .background(cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    /// De samme tre knapper som i web-appen og Home Assistant. Planen rettes ét sted: Ladeplan.
     private func modeGrid(vehicle: EVVehicle, currentMode: EVChargeMode, isPlugged: Bool) -> some View {
         let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-        return LazyVGrid(columns: cols, spacing: 10) {
-            modeTile(
-                title: "Smart",
-                subtitle: currentMode == .smart ? "Aktiv nu" : "Billigst",
-                symbol: "bolt.fill",
-                active: currentMode == .smart,
-                tint: EVColors.emerald
-            ) {
-                Task { await store.setChargeMode(.smart, for: vehicle) }
+        let followsPlan = [.smart, .schedule, .solar].contains(currentMode)
+        let stopped = currentMode == .pause || currentMode == .off
+        return VStack(alignment: .leading, spacing: 10) {
+            if let text = vehicle.honestStatus, !text.isEmpty {
+                Text(text)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            modeTile(
-                title: "Skema",
-                subtitle: vehicle.weekPlanEnabled ? "Aktiv ugeplan" : "Ugeplan",
-                symbol: "calendar",
-                active: currentMode == .schedule,
-                tint: EVColors.cyan
-            ) {
-                showPlanSheet = true
-            }
-
-            modeTile(
-                title: "Engangstur",
-                subtitle: vehicle.oneTimeActive ? "Planlagt" : "Enkelt tur",
-                symbol: "map.fill",
-                active: vehicle.oneTimeActive,
-                tint: EVColors.cyan
-            ) {
-                showOneTimeSheet = true
-            }
-
-            if isPlugged {
+            LazyVGrid(columns: cols, spacing: 10) {
                 modeTile(
-                    title: "Lad nu",
-                    subtitle: "Fuld styrke",
-                    symbol: "flame.fill",
-                    active: currentMode == .now,
-                    tint: EVColors.amber
+                    title: "Smart",
+                    subtitle: followsPlan ? "Gælder nu" : "Følger planen",
+                    symbol: "bolt.fill",
+                    active: followsPlan,
+                    tint: EVColors.emerald
                 ) {
-                    Task { await store.setChargeMode(.now, for: vehicle) }
+                    Task { await store.setChargeMode(.smart, for: vehicle) }
+                }
+
+                if isPlugged {
+                    modeTile(
+                        title: "Lad nu",
+                        subtitle: currentMode == .now ? "Gælder nu" : "Med det samme",
+                        symbol: "flame.fill",
+                        active: currentMode == .now,
+                        tint: EVColors.amber
+                    ) {
+                        Task { await store.setChargeMode(.now, for: vehicle) }
+                    }
+
+                    modeTile(
+                        title: "Stop",
+                        subtitle: stopped ? "Stoppet" : "Lader ikke",
+                        symbol: "stop.fill",
+                        active: stopped,
+                        tint: EVColors.danger
+                    ) {
+                        Task { await store.setChargeMode(.pause, for: vehicle) }
+                    }
                 }
 
                 modeTile(
-                    title: "Pause",
-                    subtitle: "Sæt på hold",
-                    symbol: "pause.fill",
-                    active: currentMode == .pause,
-                    tint: EVColors.muted
+                    title: "Ladeplan",
+                    subtitle: vehicle.weekPlanEnabled ? "Ugeplan er til" : "Mål og klar-tid",
+                    symbol: "calendar",
+                    active: false,
+                    tint: EVColors.cyan
                 ) {
-                    Task { await store.setChargeMode(.pause, for: vehicle) }
+                    showPlanSheet = true
                 }
 
                 modeTile(
-                    title: "Fra",
-                    subtitle: "Ingen ladning",
-                    symbol: "stop.fill",
-                    active: currentMode == .off,
-                    tint: EVColors.danger
+                    title: "Engangstur",
+                    subtitle: vehicle.oneTimeActive ? "Planlagt" : "Én tur",
+                    symbol: "map.fill",
+                    active: vehicle.oneTimeActive,
+                    tint: EVColors.cyan
                 ) {
-                    Task { await store.setChargeMode(.off, for: vehicle) }
+                    showOneTimeSheet = true
                 }
             }
         }
@@ -1988,7 +1961,7 @@ struct PlanEditorSheet: View {
                 Section("Standard ladeplan for \(vehicle.name)") {
                     VStack(alignment: .leading) {
                         HStack {
-                            Text("Mål-batteri")
+                            Text("Mål")
                             Spacer()
                             Text("\(Int(targetSoc.rounded())) %")
                                 .font(.headline)
@@ -1998,11 +1971,11 @@ struct PlanEditorSheet: View {
                             .tint(EVColors.emerald)
                     }
                     DatePicker("Klar senest", selection: $readyDate, displayedComponents: .hourAndMinute)
-                    Toggle("Brug ugeplan (Skema)", isOn: $weekPlanEnabled)
+                    Toggle("Brug ugeplan", isOn: $weekPlanEnabled)
                         .tint(EVColors.emerald)
                 }
             }
-            .navigationTitle("Skema & Mål")
+            .navigationTitle("Ladeplan")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
@@ -2139,7 +2112,7 @@ struct ChargeLimitSheet: View {
                 Spacer()
             }
             .padding(24)
-            .navigationTitle("Opladning & Ladeloft")
+            .navigationTitle("Opladning")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Annullér") { dismiss() } }
@@ -2151,7 +2124,7 @@ struct ChargeLimitSheet: View {
                                 "set_charge_limit",
                                 params: ["percent": pct],
                                 for: vehicle,
-                                successLabel: "Ladeloft sat til \(pct) %"
+                                successLabel: "Bilens egen grænse er sat til \(pct) %"
                             )
                             dismiss()
                         }

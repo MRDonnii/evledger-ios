@@ -76,7 +76,7 @@ struct RefreshEVWidgetIntent: AppIntent {
 
 struct SetChargeModeIntent: AppIntent {
     static let title: LocalizedStringResource = "Skift lademodus"
-    static let description = IntentDescription("Skifter bilens lademodus til Smart, Lad nu, Pause eller Fra.")
+    static let description = IntentDescription("Skifter bilens lademodus til Smart, Lad nu eller Stop.")
 
     @Parameter(title: "Bil-ID") var vehicleID: String
     @Parameter(title: "Tilstand") var mode: String

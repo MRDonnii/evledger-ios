@@ -694,36 +694,40 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case solar = "solar"
     case pause = "pause"
     case off = "off"
+    case manual = "manual"
 
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .smart: "Smart (billigst)"
-        case .schedule: "Skema"
+        case .smart: "Smart"
+        case .schedule: "Ugeplan"
         case .now: "Lad nu"
-        case .solar: "Solceller"
-        case .pause: "Pause"
-        case .off: "Fra"
+        case .solar: "Smart"
+        case .pause: "Stop"
+        case .off: "Stop"
+        case .manual: "Styr selv"
         }
     }
     var shortTitle: String {
         switch self {
         case .smart: "Smart"
-        case .schedule: "Skema"
+        case .schedule: "Ugeplan"
         case .now: "Lad nu"
-        case .solar: "Sol"
-        case .pause: "Pause"
-        case .off: "Fra"
+        case .solar: "Smart"
+        case .pause: "Stop"
+        case .off: "Stop"
+        case .manual: "Styr selv"
         }
     }
     var subtitle: String {
         switch self {
-        case .smart: "Billigste timer"
+        case .smart: "Følger planen"
         case .schedule: "Ugeplan"
-        case .now: "Fuld styrke straks"
-        case .solar: "Kun overskud"
-        case .pause: "Sæt på hold"
-        case .off: "Ingen opladning"
+        case .now: "Starter med det samme"
+        case .solar: "Følger planen"
+        case .pause: "Lader ikke"
+        case .off: "Lader ikke"
+        case .manual: "EV Ledger gør intet"
         }
     }
     var symbol: String {
@@ -731,9 +735,10 @@ enum EVChargeMode: String, CaseIterable, Identifiable, Codable, Sendable {
         case .smart: "bolt.fill"
         case .schedule: "calendar"
         case .now: "flame.fill"
-        case .solar: "sun.max.fill"
-        case .pause: "pause.fill"
+        case .solar: "bolt.fill"
+        case .pause: "stop.fill"
         case .off: "stop.fill"
+        case .manual: "hand.raised.fill"
         }
     }
 }
