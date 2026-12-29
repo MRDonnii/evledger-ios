@@ -24,6 +24,7 @@ struct MapScreen: View {
     /// Hvor langt ud stationerne faktisk rækker. Mindre end radius, når serveren kun sender de nærmeste.
     @State private var coverageKm = 0.0
     @State private var tripDays: [EVTripDay] = []
+    @State private var tripsTask: Task<Void, Never>?
     @State private var chosenDay: Date?
     @State private var chosenTripID: String?
     @State private var mapAspect = 1.7
@@ -46,7 +47,10 @@ struct MapScreen: View {
             if showChargers { loadStations() }
             if mode == .trips { loadTrips() }
         }
-        .onDisappear { model.pause() }
+        .onDisappear {
+            model.pause()
+            tripsTask?.cancel()
+        }
         .onChange(of: store.activeVehicle) { oldVehicle, newVehicle in
             model.update(vehicle: newVehicle)
             viewportSettled()
@@ -220,8 +224,16 @@ struct MapScreen: View {
     }
 
     private func loadTrips() {
-        Task {
+        tripsTask?.cancel()
+        tripsTask = Task {
             await store.refreshMapTrips()
+            // Uden svar prøves der igen, så længe fanen er åben
+            while store.mapTrips == nil, mode == .trips {
+                try? await Task.sleep(for: .seconds(5))
+                if Task.isCancelled { return }
+                await store.refreshMapTrips()
+            }
+            if Task.isCancelled { return }
             let before = shownDay.map { ($0.id, $0.trips.count) }
             rebuildTripDays()
             let after = shownDay.map { ($0.id, $0.trips.count) }

@@ -239,6 +239,8 @@ final class EVStore {
     }
 
     func refreshMapTrips() async {
+        // Åbnes appen direkte på kortet, er der ikke forbindelse endnu
+        if activeClient == nil { await connectAndRefresh(full: false) }
         guard let client = activeClient else {
             mapTripsFailed = true
             return
